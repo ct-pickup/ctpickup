@@ -6,7 +6,6 @@ import FontAwesome from "@expo/vector-icons/FontAwesome";
 import { useNavigation, useRouter } from "expo-router";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  ActivityIndicator,
   FlatList,
   Image,
   Modal,
@@ -47,7 +46,10 @@ import { SeasonCard } from "@/components/season/SeasonCard";
 import { standingFromTiers } from "@/lib/seasonCard";
 import { fetchSeasonEntered, SEASON_PRIZE_ENABLED } from "@/lib/seasonPrize";
 import { StarRating } from "@/components/StarRating";
+import { fetchLeaderboardsJson } from "@/lib/leaderboardsApi";
+import { perfEnd, perfStart } from "@/lib/perfLog";
 import { fetchPlayerCards, topPercentLabel, type PlayerCard } from "@/lib/starRatings";
+import { cardCache, leaderboardKey, leaderboardStore } from "@/lib/tabSnapshots";
 import { headline, radius, themeColor, useThemedStyles } from "@/theme";
 
 type RegionFilter = "ALL" | "CT" | "NY" | "NJ" | "MD";
@@ -349,7 +351,8 @@ export default function LeaderboardsScreen() {
           // A server that sends ranks is the capped one: top rows plus the viewer's and played-with rows.
           shown = [...rows].sort((a, b) => a.rank - b.rank);
           const ids = [...shown.map((p) => p.user_id), ...(myUserId ? [myUserId] : [])];
-          if (supabase) cards = await fetchPlayerCards(supabase, ids);
+          if (supabase) cards = cardCache.getAll(ids) ?? (await fetchPlayerCards(supabase, ids));
+          cardCache.putAll(cards);
           // Rank-change arrows: compare with the ranks this device saw last time (no server needed), then remember today's.
           if (myUserId) {
             if (rankBaseline.current?.viewerId !== myUserId) rankBaseline.current = { viewerId: myUserId, ranks: await readRankMemory(myUserId) };
@@ -401,63 +404,81 @@ export default function LeaderboardsScreen() {
     [myUserId, supabase],
   );
 
+  /** Puts a /api/leaderboards answer on screen. Returns false when it is not a usable answer. */
+  const showPayload = useCallback(
+    (json: unknown): boolean => {
+      const parsed = parsePayload(json);
+      if (!parsed) return false;
+      setErr(null);
+      setPayload(parsed);
+      if (SEASON_PRIZE_ENABLED) void fetchSeasonEntered(token).then(setInSeason);
+      void applyTiers(isRecord(json) && Array.isArray(json.tiers) ? (json.tiers as unknown[]) : [], parsed.top_n);
+      return true;
+    },
+    [applyTiers, token],
+  );
+
+  /**
+   * quiet: the screen already shows a snapshot (from the prefetch or the last visit), so refresh without a spinner and without
+   * clearing anything; a failed quiet refresh keeps what is on screen.
+   */
   const load = useCallback(
-    async (isRefresh: boolean) => {
-      const origin = siteOrigin();
-      if (!origin) {
+    async (isRefresh: boolean, quiet = false) => {
+      if (!siteOrigin()) {
         setErr("App configuration error. Please restart.");
         setLoading(false);
         return;
       }
       if (isRefresh) setRefreshing(true);
-      else {
+      else if (!quiet) {
         setLoading(true);
         setErr(null);
       }
       try {
-        const u = new URL(`${origin}/api/leaderboards`);
-        if (region !== "ALL") u.searchParams.set("region", region);
-        if (genderFilter !== "all") u.searchParams.set("gender", genderFilter);
-        const r = await fetch(u.toString(), {
-          method: "GET",
-          headers: { Accept: "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-          cache: "no-store",
-        });
-        const json = (await r.json().catch(() => null)) as unknown;
+        const r = await fetchLeaderboardsJson({ token, region, gender: genderFilter });
         if (!r.ok) {
-          setErr("Something went wrong. Please try again.");
-          setPayload(null);
+          if (!quiet) {
+            setErr("Something went wrong. Please try again.");
+            setPayload(null);
+          }
           return;
         }
-        const parsed = parsePayload(json);
-        if (!parsed) {
-          setErr("Unexpected response from server.");
-          setPayload(null);
+        if (!showPayload(r.json)) {
+          if (!quiet) {
+            setErr("Unexpected response from server.");
+            setPayload(null);
+          }
           return;
         }
-        console.log(
-          "leaderboards payload:",
-          JSON.stringify(parsed?.wins?.length),
-          JSON.stringify(parsed?.sessions?.length),
-        );
-        setErr(null);
-        setPayload(parsed);
-        if (SEASON_PRIZE_ENABLED) void fetchSeasonEntered(token).then(setInSeason);
-        void applyTiers(isRecord(json) && Array.isArray(json.tiers) ? (json.tiers as unknown[]) : [], parsed.top_n);
+        if (myUserId) leaderboardStore.set(myUserId, leaderboardKey(region, genderFilter), { json: r.json });
+        perfEnd("players:content");
       } catch (e) {
         console.error("[leaderboards] failed:", e);
-        setErr("Something went wrong. Please try again.");
-        setPayload(null);
+        if (!quiet) {
+          setErr("Something went wrong. Please try again.");
+          setPayload(null);
+        }
       } finally {
         setLoading(false);
         setRefreshing(false);
       }
     },
-    [region, genderFilter, token, applyTiers],
+    [region, genderFilter, token, myUserId, showPayload],
   );
 
   useLayoutEffect(() => {
+    // Open instantly from a snapshot when there is one (filled by the quiet prefetch after Home rendered), then refresh quietly.
+    perfStart("players:content");
+    const snap = myUserId ? leaderboardStore.get(myUserId, leaderboardKey(region, genderFilter)) : null;
+    if (snap && showPayload(snap.json)) {
+      setLoading(false);
+      perfEnd("players:content");
+      void load(false, true);
+      return;
+    }
     void load(false);
+    // The snapshot is read once per filter change; showPayload and load change with those too.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [load]);
 
   useLayoutEffect(() => {
@@ -724,7 +745,7 @@ export default function LeaderboardsScreen() {
           </View>
         </View>
 
-        {starsLoading && rankedPlayers.length === 0 ? (
+        {(starsLoading || loading) && rankedPlayers.length === 0 && !err ? (
           <StarsListSkeleton />
         ) : rankedPlayers.length === 0 ? (
           <ChalkEmptyState
@@ -824,12 +845,15 @@ export default function LeaderboardsScreen() {
         ListHeaderComponent={tab === "points" && !err ? renderPointsHeader() : null}
         data={err ? [] : rowsForTab}
         keyExtractor={(item) => item.id}
+        initialNumToRender={10}
+        maxToRenderPerBatch={10}
+        windowSize={7}
         contentContainerStyle={err || rowsForTab.length === 0 ? styles.listContentGrow : styles.listContent}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={themeColor().pitchText} />}
         ItemSeparatorComponent={() => <View style={{ height: 10 }} />}
         ListEmptyComponent={
           loading ? (
-            <ActivityIndicator color={themeColor().pitchText} style={{ marginTop: 32 }} />
+            <StarsListSkeleton rows={8} />
           ) : err ? (
             <View style={styles.emptyStateBlock}>
               <Text style={styles.errText}>{err}</Text>

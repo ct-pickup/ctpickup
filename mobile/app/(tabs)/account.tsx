@@ -35,12 +35,13 @@ import { useAvatarPhoto } from "@/hooks/useAvatarPhoto";
 import { useHubVenueResolve } from "@/hooks/useHubVenueResolve";
 import type { PlayerOutcome } from "@/lib/pickup/resultOutcome";
 import { primaryPitchSpot, type PitchSpot } from "@/lib/pitchPosition";
-import { fetchActionPhotoUrl } from "@/lib/photoUpload";
-import { fetchMyBadges, unearnedBadges, type ProfileBadge } from "@/lib/playerBadges";
+import { perfEnd, perfStart } from "@/lib/perfLog";
+import { loadProfileHalf, loadStatsHalf, type ProfileHalf } from "@/lib/profileBundle";
+import { profileHalfStore, statsHalfStore } from "@/lib/tabSnapshots";
+import { unearnedBadges, type ProfileBadge } from "@/lib/playerBadges";
 import { positionAbbreviation, positionTownLine, townFromZip } from "@/lib/playerIdentity";
-import { fetchMyRecord, winPercent } from "@/lib/playerRecord";
 import { canShareStory, shareStoryImage } from "@/lib/shareStory";
-import { fetchPlayerCard, type PlayerCard as StarCard } from "@/lib/starRatings";
+import { type PlayerCard as StarCard } from "@/lib/starRatings";
 import { radius, themeColor, useThemedStyles } from "@/theme";
 import { isVerifiedLevel } from "@shared/badges";
 import { INSTAGRAM_VERIFICATION_HANDLE } from "@/lib/brand";
@@ -62,9 +63,6 @@ type ProfileRow = {
   verification_level: string | null;
 };
 
-const PROFILE_SELECT =
-  "first_name,last_name,username,primary_position,secondary_positions,playing_position,zip_code,nearest_venue,max_drive_minutes,verification_level";
-
 type ProfileStats = { games: number; winPct: number | null; potd: number; form: PlayerOutcome[] };
 
 // Last loaded card, stats and badges, so re-mounts render instantly.
@@ -85,14 +83,21 @@ export default function ProfileScreen() {
   const accessToken = session?.access_token ?? null;
   const uid = session?.user?.id ?? null;
 
-  const [profile, setProfile] = useState<ProfileRow | null>(null);
-  const [card, setCard] = useState<StarCard | null | undefined>(_cachedCard);
-  const [stats, setStats] = useState<ProfileStats | null>(_cachedStats);
-  const [badges, setBadges] = useState<ProfileBadge[]>(_cachedBadges ?? unearnedBadges());
+  // Paint from what the quiet prefetch (or the last visit) already loaded, then refresh below. Nothing for a different person.
+  const [profile, setProfile] = useState<ProfileRow | null>(() => (profileHalfStore.get(uid, "me")?.profile as ProfileRow | null | undefined) ?? null);
+  const [card, setCard] = useState<StarCard | null | undefined>(() => (statsHalfStore.get(uid, "me") ? statsHalfStore.get(uid, "me")!.card : _cachedCard));
+  const [stats, setStats] = useState<ProfileStats | null>(() => statsHalfStore.get(uid, "me")?.stats ?? _cachedStats);
+  const [badges, setBadges] = useState<ProfileBadge[]>(() => statsHalfStore.get(uid, "me")?.badges ?? _cachedBadges ?? unearnedBadges());
   /** Badges earned since this device last showed the shelf: they get the unlock animation once. */
   const [justEarned, setJustEarned] = useState<CelebratedBadge[]>([]);
-  const [actionPhotoUrl, setActionPhotoUrl] = useState<string | null>(null);
+  const [actionPhotoUrl, setActionPhotoUrl] = useState<string | null>(() => profileHalfStore.get(uid, "me")?.actionPhotoUrl ?? null);
   const { avatarUrl, setAvatarUrl, avatarUploading, pickAndUploadAvatar } = useAvatarPhoto();
+  useEffect(() => {
+    const snap = profileHalfStore.get(uid, "me");
+    if (snap?.avatarUrl) setAvatarUrl(snap.avatarUrl);
+    // Once, when the screen first mounts.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [editing, setEditing] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [levelsOpen, setLevelsOpen] = useState(false);
@@ -104,39 +109,30 @@ export default function ProfileScreen() {
 
   const loadProfile = useCallback(async () => {
     if (!isReady || !supabase || !uid) return;
-    const [profileRes, avatarRes, photo] = await Promise.all([
-      supabase.from("profiles").select(PROFILE_SELECT).eq("id", uid).maybeSingle(),
-      supabase.from("profiles").select("avatar_url").eq("id", uid).maybeSingle(),
-      fetchActionPhotoUrl(supabase, uid),
-    ]);
-    if (profileRes.error) {
-      console.error("[profile] load error", JSON.stringify(profileRes.error));
+    perfStart("profile:content");
+    const half = await loadProfileHalf<ProfileRow>(supabase, uid);
+    if (half.profileError) {
+      console.error("[profile] load error");
     } else {
-      setProfile((profileRes.data as ProfileRow | null) ?? null);
+      setProfile(half.profile);
     }
-    if (!avatarRes.error && avatarRes.data) {
-      setAvatarUrl((avatarRes.data as { avatar_url: string | null }).avatar_url?.trim() || null);
-    }
-    setActionPhotoUrl(photo);
+    if (half.avatarUrl) setAvatarUrl(half.avatarUrl);
+    setActionPhotoUrl(half.actionPhotoUrl);
+    profileHalfStore.set(uid, "me", half as ProfileHalf<Record<string, unknown>>);
+    perfEnd("profile:content");
   }, [isReady, supabase, uid, setAvatarUrl]);
 
   const loadStats = useCallback(async () => {
     if (!isReady || !supabase || !uid) return;
     try {
-      const [nextCard, record, nextBadges] = await Promise.all([
-        fetchPlayerCard(supabase, uid),
-        accessToken ? fetchMyRecord(accessToken) : Promise.resolve(null),
-        accessToken ? fetchMyBadges(accessToken) : Promise.resolve(null),
-      ]);
+      const half = await loadStatsHalf(supabase, uid, accessToken);
+      statsHalfStore.set(uid, "me", half);
+      const nextCard = half.card;
+      const nextBadges = half.badges;
       _cachedCard = nextCard;
       setCard(nextCard);
-      if (record) {
-        const next: ProfileStats = {
-          games: record.games,
-          winPct: winPercent(record),
-          potd: record.potd_count,
-          form: Array.isArray(record.form) ? record.form : [],
-        };
+      if (half.stats) {
+        const next: ProfileStats = half.stats;
         _cachedStats = next;
         setStats(next);
         AsyncStorage.setItem(STATS_CACHE_KEY, JSON.stringify(next)).catch(() => {});
