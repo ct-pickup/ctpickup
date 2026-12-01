@@ -136,7 +136,9 @@ describe("copy and removal", () => {
   });
   it("the leaderboard screen sends the gender filter and shows a friendly empty state", () => {
     const s = src("mobile/app/(tabs)/leaderboards.tsx");
-    expect(s).toMatch(/searchParams\.set\("gender", genderFilter\)/);
+    // The request itself now lives in one shared function (the screen and the quiet prefetch both call it).
+    expect(s).toMatch(/fetchLeaderboardsJson\(\{ token, region, gender: genderFilter \}\)/);
+    expect(src("mobile/lib/leaderboardsApi.ts")).toMatch(/searchParams\.set\("gender", opts\.gender\)/);
     expect(s).toMatch(/GENDER_FILTER_EMPTY_TITLE/);
     expect(s).toMatch(/useState<GenderFilterValue>\("all"\)/);
   });

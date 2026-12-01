@@ -40,6 +40,7 @@ import { serviceRegionForVenueName } from "@/lib/venueServiceRegion";
 import { headline, radius, themeColor, useThemedStyles } from "@/theme";
 import type { DevFixtures } from "../../dev-fixtures";
 import HomeCalendar from "@/components/home/HomeCalendar";
+import { useTabPrefetch } from "@/hooks/useTabPrefetch";
 import { RateGameCard } from "@/components/rating/RateGameCard";
 import { usePendingRating } from "@/hooks/usePendingRating";
 import { HomeTournamentCard } from "@/components/tournament/HomeTournamentCard";
@@ -383,6 +384,8 @@ export default function HomeScreen() {
   const router = useRouter();
   const push = router.push as (href: string) => void;
   const live = useHomeData();
+  // Once Home has loaded and the app is idle, quietly warm the Players and Profile tabs (once per launch).
+  useTabPrefetch(live.loadCount > 0);
   const preview = useDevPreview();
   const fixture = useMemo(() => (preview && devFixtures ? devFixtures.home() : null), [preview]);
   const { session, supabase } = useAuth();
