@@ -1,12 +1,17 @@
 import FontAwesome from "@expo/vector-icons/FontAwesome";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { useFocusEffect } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Dimensions, FlatList, Modal, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { HomeDayView } from "@/components/home/HomeDayView";
 import { splitLocation } from "@/components/games/GameCards";
+import { PhotoPackageModal } from "@/components/pickup/PhotoPackageModal";
 import SpotsBadge from "@/components/pickup/SpotsBadge";
+import { useAuth } from "@/context/AuthContext";
+import { useHomeWeek } from "@/hooks/useHomeWeek";
+import { usePickupJoin } from "@/hooks/usePickupJoin";
 import {
   addDays,
   dayLabel,
@@ -25,7 +30,9 @@ import {
   type DateKey,
   type YearMonth,
 } from "@/lib/homeCalendar";
+import { dayMark, groupWeek, EMPTY_DAY, type DayMark, type WeekMine, type WeekOpen } from "@/lib/homeCalendarDay";
 import { etDateKey, fmtPickupTimeEt, runTimeTbd } from "@/lib/pickup/runStartAtDisplay";
+import type { TournamentListItem } from "@/lib/tournamentEntryCore";
 import { fetchRunTimeTbdIds } from "@/lib/pickup/runTimeTbd";
 import { fetchRunMinStars, levelLabel } from "@/lib/starRatings";
 import { headline, radius, themeColor, useThemedStyles } from "@/theme";
@@ -236,9 +243,75 @@ export default function HomeCalendar({
     : week;
 
   const { games, refresh, beyond, lookupNextAfter } = useMyGames(supabase, myUserId, visible);
+  // The whole visible week in one request (and the week the selected day is in, when they differ). Cached, so switching days is instant.
+  const { session } = useAuth();
+  const router = useRouter();
+  const selectedWeek = weekStart(selected);
+  const visibleData = useHomeWeek(week.from, week.to);
+  const selectedData = useHomeWeek(selectedWeek, addDays(selectedWeek, 6));
+  const { joinPickup, photoPackageModalProps } = usePickupJoin();
+  const [joiningId, setJoiningId] = useState<string | null>(null);
+  const refreshWeeks = visibleData.refresh;
+  const refreshSelected = selectedData.refresh;
   useEffect(() => {
-    registerRefresh?.(refresh);
-  }, [registerRefresh, refresh]);
+    registerRefresh?.(() => {
+      refresh();
+      void refreshWeeks();
+      void refreshSelected();
+    });
+  }, [registerRefresh, refresh, refreshWeeks, refreshSelected]);
+
+  // My games from the old window fetch, in the week's shape, so a game either source knows about still shows.
+  const fromWindow: WeekMine[] = useMemo(
+    () =>
+      games.map((g) => ({
+        id: g.id,
+        title: g.title,
+        start_at: g.start_at,
+        time_tbd: g.time_tbd,
+        location_text: g.location_text,
+        my_status: g.hosting ? "hosting" : "joined",
+        capacity: g.capacity,
+      })),
+    [games],
+  );
+  const dayViews = useMemo(() => {
+    const merged = {
+      mine: [...visibleData.data.mine, ...selectedData.data.mine],
+      open: [...visibleData.data.open, ...selectedData.data.open],
+      tournaments: [...visibleData.data.tournaments, ...selectedData.data.tournaments],
+    };
+    const byId = <T extends { id: string }>(xs: T[]) => [...new Map(xs.map((x) => [x.id, x])).values()];
+    return groupWeek({ mine: byId(merged.mine), open: byId(merged.open), tournaments: byId(merged.tournaments) }, Date.now(), fromWindow);
+  }, [visibleData.data, selectedData.data, fromWindow]);
+  const levels = useMemo(() => new Map(games.filter((g) => g.min_star != null).map((g) => [g.id, levelLabel(g.min_star)])), [games]);
+
+  const joinRun = useCallback(
+    async (run: WeekOpen) => {
+      setJoiningId(run.id);
+      try {
+        await joinPickup(
+          session?.access_token ?? null,
+          run.id,
+          async () => {
+            refresh();
+            await Promise.all([refreshWeeks(), refreshSelected()]);
+          },
+          { venueName: run.location_text ?? undefined, runName: run.title ?? undefined, feeCents: run.fee_cents },
+        );
+      } finally {
+        setJoiningId(null);
+      }
+    },
+    [joinPickup, session?.access_token, refresh, refreshWeeks, refreshSelected],
+  );
+  const openTournament = useCallback(
+    (t: TournamentListItem) => {
+      const push = router.push as (href: string) => void;
+      push(t.has_bracket || t.live ? `/tournament-bracket-view?tournament_id=${encodeURIComponent(t.id)}` : "/field-tournament");
+    },
+    [router],
+  );
 
   const byDay = useMemo(() => {
     const map = new Map<DateKey, MyGame[]>();
@@ -262,7 +335,8 @@ export default function HomeCalendar({
     return best;
   }, [games, selected]);
   const asked = useRef<DateKey | null>(null);
-  const selectedHasGames = byDay.has(selected);
+  const dayView = dayViews.get(selected) ?? EMPTY_DAY;
+  const selectedHasGames = dayMark(dayView) !== "none" || byDay.has(selected);
   useFocusEffect(
     useCallback(() => {
       if (selectedHasGames || laterInRange || asked.current === selected) return;
@@ -296,7 +370,6 @@ export default function HomeCalendar({
   };
 
   const headerMonth = weekHeaderLabel(visibleWeek, selected);
-  const dayGames = byDay.get(selected) ?? [];
   const isToday = selected === today;
   const sheetBase = monthOf(today);
   const sheetDelta = monthsBetween(sheetBase, sheetMonth);
@@ -340,7 +413,7 @@ export default function HomeCalendar({
                   dayKey={key}
                   today={today}
                   selected={selected}
-                  hasGame={byDay.has(key)}
+                  mark={dayMark(dayViews.get(key)) === "none" && byDay.has(key) ? "joined" : dayMark(dayViews.get(key))}
                   onPress={() => setSelected(key)}
                 />
               ))}
@@ -354,23 +427,18 @@ export default function HomeCalendar({
       <View style={styles.dayHeader}>
         <Text style={styles.dayTitle}>{isToday ? "Today" : dayLabel(selected)}</Text>
       </View>
-      {dayGames.length > 0 ? (
-        dayGames.map((g) => <DayGameRow key={g.id} game={g} onPress={() => onOpenRun(g.id)} />)
-      ) : (
-        <View style={[styles.card, styles.emptyCard]}>
-          <Text style={styles.emptyTitle} numberOfLines={1}>
-            Nothing booked
-          </Text>
-          <Pressable
-            accessibilityRole="button"
-            onPress={onGetGame}
-            style={({ pressed }) => [styles.accentBtn, pressed && styles.pressed]}
-          >
-            <Text style={styles.accentBtnText}>Get a game</Text>
-          </Pressable>
-        </View>
-      )}
-      {dayGames.length === 0 && isToday && suggestions.length > 0 ? (
+      <HomeDayView
+        view={dayView}
+        isToday={isToday}
+        now={Date.now()}
+        joiningId={joiningId}
+        levels={levels}
+        onOpenRun={onOpenRun}
+        onJoin={(run) => void joinRun(run)}
+        onOpenTournament={openTournament}
+        onGetGame={onGetGame}
+      />
+      {!selectedHasGames && isToday && suggestions.length > 0 ? (
         <View style={styles.suggestions}>
           <Text style={styles.suggestionsTitle}>Games you could join</Text>
           {suggestions.slice(0, 3).map((g) => (
@@ -378,7 +446,7 @@ export default function HomeCalendar({
           ))}
         </View>
       ) : null}
-      {dayGames.length === 0 && nextLater ? (
+      {!selectedHasGames && nextLater ? (
         <Pressable
           onPress={() => selectDay(nextLater.key)}
           hitSlop={6}
@@ -392,6 +460,7 @@ export default function HomeCalendar({
         </Pressable>
       ) : null}
 
+      <PhotoPackageModal {...photoPackageModalProps} />
       <Modal visible={sheetOpen} transparent animationType="slide" onRequestClose={() => setSheetOpen(false)}>
         <View style={styles.sheetRoot}>
           <Pressable style={StyleSheet.absoluteFill} onPress={() => setSheetOpen(false)} accessibilityLabel="Close month view" />
@@ -437,7 +506,7 @@ export default function HomeCalendar({
                       dayKey={key}
                       today={today}
                       selected={selected}
-                      hasGame={byDay.has(key)}
+                      mark={dayMark(dayViews.get(key)) === "none" && byDay.has(key) ? "joined" : dayMark(dayViews.get(key))}
                       dim={monthOf(key).month !== sheetMonth.month}
                       compact
                       onPress={() => {
@@ -459,7 +528,7 @@ function DayCell({
   dayKey,
   today,
   selected,
-  hasGame,
+  mark,
   dim,
   compact,
   onPress,
@@ -467,7 +536,8 @@ function DayCell({
   dayKey: DateKey;
   today: DateKey;
   selected: DateKey;
-  hasGame: boolean;
+  /** none: nothing on the day. some: pickups or a tournament. joined: I have joined something. */
+  mark: DayMark;
   dim?: boolean;
   compact?: boolean;
   onPress: () => void;
@@ -476,7 +546,8 @@ function DayCell({
   const isToday = dayKey === today;
   const isSelected = dayKey === selected;
   const letter = WEEKDAY_LETTERS[new Date(`${dayKey}T00:00:00Z`).getUTCDay()];
-  const label = `${dayLabel(dayKey)}${isToday ? ", today" : ""}${hasGame ? ", has a game" : ""}`;
+  const hasGame = mark !== "none";
+  const label = `${dayLabel(dayKey)}${isToday ? ", today" : ""}${mark === "joined" ? ", you are going" : hasGame ? ", games on" : ""}`;
   if (compact) {
     return (
       <Pressable
@@ -489,7 +560,7 @@ function DayCell({
         <View style={[styles.datePill, isSelected && styles.datePillSelected, isToday && !isSelected && styles.datePillToday]}>
           <Text style={[styles.dateText, dim && styles.dim, isSelected && styles.onSelected]}>{dayNumber(dayKey)}</Text>
         </View>
-        <View style={[styles.dot, hasGame && styles.dotOn]} />
+        <View style={[styles.dot, hasGame && styles.dotSome, mark === "joined" && styles.dotOn]} />
       </Pressable>
     );
   }
@@ -504,7 +575,7 @@ function DayCell({
       <View style={[styles.dayCard, isSelected && styles.dayCardSelected, isToday && !isSelected && styles.dayCardToday]}>
         <Text style={[styles.dayLetter, isSelected && styles.onSelected]}>{letter}</Text>
         <Text style={[styles.dayNum, isSelected && styles.onSelected]}>{dayNumber(dayKey)}</Text>
-        {hasGame ? <View style={[styles.cardDot, isSelected && styles.cardDotSelected]} /> : null}
+        {hasGame ? <View style={[styles.cardDot, mark === "some" && styles.cardDotSome, isSelected && styles.cardDotSelected]} /> : null}
       </View>
     </Pressable>
   );
@@ -578,10 +649,12 @@ function make_styles() {
     dayCardToday: { borderWidth: 1.5, borderColor: c.pitchText },
     dayLetter: { fontSize: 12, fontFamily: "Inter_600SemiBold", color: c.text, opacity: 0.55 },
     dayNum: { fontSize: 17, fontFamily: "Inter_700Bold", fontWeight: "700", color: c.text },
-    cardDot: { position: "absolute", bottom: 6, width: 5, height: 5, borderRadius: 3, backgroundColor: c.accent },
+    cardDot: { position: "absolute", bottom: 6, width: 7, height: 7, borderRadius: 4, backgroundColor: c.accent },
+    cardDotSome: { width: 5, height: 5, borderRadius: 3, opacity: 0.45 },
     cardDotSelected: { backgroundColor: c.onPitch },
     dot: { width: 5, height: 5, borderRadius: 3, backgroundColor: "transparent" },
-    dotOn: { backgroundColor: c.accent },
+    dotSome: { backgroundColor: c.accent, opacity: 0.45 },
+    dotOn: { backgroundColor: c.accent, opacity: 1, width: 7, height: 7, borderRadius: 4 },
 
     dayHeader: { marginTop: 10, marginBottom: 8 },
     dayTitle: { fontSize: 17, fontFamily: "Inter_600SemiBold", color: c.text },

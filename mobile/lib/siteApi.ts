@@ -788,3 +788,16 @@ export async function fetchTournamentPaymentInfo(accessToken: string, tournament
   const json = await r.json().catch(() => null);
   return { ok: r.ok, status: r.status, json };
 }
+
+/** The Home calendar's whole visible week in one request: my games, open pickups in my area, tournaments. Dates are Eastern calendar days. */
+export async function fetchHomeCalendarWeek(accessToken: string, from: string, to: string, region: string) {
+  const origin = siteOrigin();
+  if (!origin) return { ok: false, status: 0, json: null as unknown };
+  const u = new URL(`${origin}/api/home/calendar-week`);
+  u.searchParams.set("from", from);
+  u.searchParams.set("to", to);
+  u.searchParams.set("region", region);
+  const r = await fetch(u.toString(), { headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" }, cache: "no-store" });
+  const json = await r.json().catch(() => null);
+  return { ok: r.ok, status: r.status, json };
+}
