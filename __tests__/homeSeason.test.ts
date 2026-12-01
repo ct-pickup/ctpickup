@@ -24,7 +24,7 @@ describe("Home: upcoming games under Today", () => {
     const home = src("mobile/app/(tabs)/index.tsx");
     expect(home).toMatch(/upcomingSuggestions\(\[\.\.\.nearRuns, \.\.\.regionRuns\]/);
     const cal = src("mobile/components/home/HomeCalendar.tsx");
-    expect(cal).toMatch(/dayGames\.length === 0 && isToday && suggestions\.length > 0/);
+    expect(cal).toMatch(/!selectedHasGames && isToday && suggestions\.length > 0/);
     expect(cal).toMatch(/suggestions\.slice\(0, 3\)/);
   });
 });
