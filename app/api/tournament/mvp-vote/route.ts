@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getSupabaseAdmin, getSupabaseAnon } from "@/lib/server/runtimeClients";
+import { profileDisplayName, publicPersonName } from "@/lib/tournament/displayNames";
 
 export const runtime = "nodejs";
 
@@ -15,10 +16,10 @@ type ProfileRow = {
   username: string | null;
 };
 
+/** "Sam R." from a profile. Never a full name and never a username. */
 function displayNameFromProfile(p: ProfileRow | null | undefined): string {
   if (!p) return "";
-  const n = `${p.first_name || ""} ${p.last_name || ""}`.trim();
-  return n || (p.username ? String(p.username) : "") || "";
+  return profileDisplayName(p.first_name, p.last_name);
 }
 
 async function authUserIdFromToken(token: string): Promise<string | null> {
@@ -44,7 +45,7 @@ async function eligiblePlayerNamesForMatch(
     const cn = typeof (c as { captain_name?: unknown }).captain_name === "string"
       ? String((c as { captain_name: string }).captain_name).trim()
       : "";
-    if (cn) names.add(cn);
+    if (cn) names.add(publicPersonName(cn));
   }
   const { data: roster, error: rErr } = await admin
     .from("tournament_roster")
@@ -109,6 +110,12 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "Missing match_id" }, { status: 400 });
   }
 
+  // Signed in players only. The tallies carry names, so they are not for the open internet.
+  const token = bearer(req);
+  if (!token) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const userId = await authUserIdFromToken(token);
+  if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
   const { data: votes, error: vErr } = await admin
     .from("tournament_mvp_votes")
     .select("voted_for_name")
@@ -118,7 +125,8 @@ export async function GET(req: Request) {
   const counts = new Map<string, number>();
   for (const row of votes || []) {
     const raw = (row as { voted_for_name?: unknown }).voted_for_name;
-    const name = typeof raw === "string" ? raw.trim() : "";
+    // Older votes were stored with full names: every name leaves here as "First L.".
+    const name = typeof raw === "string" && raw.trim() ? publicPersonName(raw) : "";
     if (!name) continue;
     counts.set(name, (counts.get(name) ?? 0) + 1);
   }
@@ -130,16 +138,6 @@ export async function GET(req: Request) {
       is_winner: maxVotes > 0 && votes === maxVotes,
     }))
     .sort((a, b) => b.votes - a.votes || a.name.localeCompare(b.name));
-
-  const token = bearer(req);
-  if (!token) {
-    return NextResponse.json({ tallies });
-  }
-
-  const userId = await authUserIdFromToken(token);
-  if (!userId) {
-    return NextResponse.json({ tallies });
-  }
 
   const { data: match, error: mErr } = await admin.from("tournament_matches").select("*").eq("id", match_id).maybeSingle();
   if (mErr) return NextResponse.json({ error: mErr.message }, { status: 500 });
@@ -163,7 +161,7 @@ export async function GET(req: Request) {
     .maybeSingle();
   const my_vote =
     myRow && typeof (myRow as { voted_for_name?: unknown }).voted_for_name === "string"
-      ? String((myRow as { voted_for_name: string }).voted_for_name).trim()
+      ? publicPersonName((myRow as { voted_for_name: string }).voted_for_name)
       : null;
 
   let eligible_players: string[] = [];

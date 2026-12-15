@@ -147,7 +147,7 @@ describe("the list route", () => {
     return makeDb({
       profiles: [{ id: "viewer", approved: true, is_admin: false }],
       tournaments: [
-        { id: T1, title: "TEST Bracket Demo (delete me)", slug: "test-bracket-demo", is_active: true, canceled_at: null, start_at: "2026-11-15T19:00:00Z", venue: "TEST field", service_region: "ct", stripe_account: "acct_SECRET", staff_announcement: "SECRET_NOTE", entry_fee_cents: 25000 },
+        { id: T1, title: "TEST Bracket Demo (delete me)", slug: "fall-classic-demo", is_active: true, canceled_at: null, start_at: "2026-11-15T19:00:00Z", venue: "TEST field", service_region: "ct", stripe_account: "acct_SECRET", staff_announcement: "SECRET_NOTE", entry_fee_cents: 25000 },
         { id: "off", title: "Inactive", is_active: false, canceled_at: null, start_at: "2026-11-16T19:00:00Z" },
         { id: "cx", title: "Canceled", is_active: true, canceled_at: "2026-11-01T00:00:00Z", start_at: "2026-11-16T19:00:00Z" },
       ],

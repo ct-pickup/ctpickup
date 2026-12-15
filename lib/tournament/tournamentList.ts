@@ -1,4 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { recentlyFinishedTournamentIds } from "@/lib/tournament/finishedGrace";
+import { isTestTournamentSlug } from "@/lib/tournament/testTournament";
 
 /**
  * The short list of live tournaments that the Home card and the Events tab show. Built field by field from an allow-list: a title,
@@ -51,19 +53,26 @@ export function summarizeTournaments(tournaments: readonly Raw[], matches: reado
   });
 }
 
-/** Active, not canceled tournaments, soonest first, with what the phone needs to decide what to show. */
+/**
+ * Active, not canceled tournaments, soonest first, plus any tournament that was finished within the last 24 hours (so the final result
+ * stays visible for a day after Finish), with what the phone needs to decide what to show. A tournament whose slug starts with test- is
+ * left out unless `includeTest` (staff).
+ */
 export async function loadTournamentList(
   admin: SupabaseClient,
+  opts: { includeTest?: boolean; now?: number } = {},
 ): Promise<{ ok: true; tournaments: TournamentListItem[] } | { ok: false; error: string }> {
-  const t = await admin
-    .from("tournaments")
-    .select("id, title, start_at, venue, service_region, is_active, canceled_at")
-    .eq("is_active", true)
-    .is("canceled_at", null)
-    .order("start_at", { ascending: true })
-    .limit(10);
+  const cols = "id, title, slug, start_at, venue, service_region, is_active, canceled_at";
+  const t = await admin.from("tournaments").select(cols).eq("is_active", true).is("canceled_at", null).order("start_at", { ascending: true }).limit(10);
   if (t.error) return { ok: false, error: t.error.message };
-  const rows = (t.data ?? []) as Raw[];
+  let rows = (t.data ?? []) as Raw[];
+
+  const finishedIds = (await recentlyFinishedTournamentIds(admin, opts.now)).filter((id) => !rows.some((r) => String(r.id) === id));
+  if (finishedIds.length) {
+    const f = await admin.from("tournaments").select(cols).in("id", finishedIds).eq("is_active", false).is("canceled_at", null).limit(5);
+    if (!f.error) rows = [...rows, ...((f.data ?? []) as Raw[])];
+  }
+  if (!opts.includeTest) rows = rows.filter((r) => !isTestTournamentSlug(r.slug));
   if (!rows.length) return { ok: true, tournaments: [] };
 
   const m = await admin

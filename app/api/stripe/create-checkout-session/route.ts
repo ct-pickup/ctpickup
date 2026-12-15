@@ -12,6 +12,7 @@ import {
 } from "@/lib/server/runtimeClients";
 import { captainEntryCents, chargedPlayers, checkoutProductName } from "@/shared/tournamentPrice";
 import { PAYMENTS_OUTSIDE_APP_ERROR, PAYMENTS_OUTSIDE_APP_MESSAGE, loadPaymentConfig } from "@/lib/tournament/paymentConfig";
+import { isPaidOrReadyCaptainStatus } from "@/lib/tournament/outdoorTournamentConstants";
 
 export const runtime = "nodejs";
 
@@ -23,6 +24,26 @@ async function expireIfOverdue(captain: any, admin: SupabaseClient) {
   await admin.from("tournament_captains").update({ status: "released_expired" }).eq("id", captain.id);
 
   return { ...captain, status: "released_expired" };
+}
+
+/**
+ * True when this captain already has a Stripe Checkout session that is still open (a pending payment row whose session Stripe still
+ * calls "open"). If Stripe cannot be asked, the answer is "yes": never risk a second charge on a guess.
+ */
+async function hasLiveCheckoutSession(admin: SupabaseClient, stripe: ReturnType<typeof getStripeTournament>, captainId: string): Promise<boolean> {
+  const { data, error } = await admin.from("tournament_payments").select("stripe_session_id").eq("captain_id", captainId).eq("status", "pending");
+  if (error) return true;
+  for (const row of (data ?? []) as { stripe_session_id?: string | null }[]) {
+    const id = row.stripe_session_id;
+    if (!id) continue;
+    try {
+      const sess = await stripe.checkout.sessions.retrieve(id);
+      if (sess.status === "open") return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
 }
 
 export async function POST(req: Request) {
@@ -78,12 +99,31 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "claim_expired_reclaim" }, { status: 409 });
     }
 
+    // A team that has already paid (or been confirmed) never starts a second checkout, and is never moved back to payment_pending.
+    // This is checked before anything is written. The old app maps "already_confirmed" to "Your payment is already confirmed".
+    if (isPaidOrReadyCaptainStatus(cap.status)) {
+      return NextResponse.json({ error: "already_confirmed" }, { status: 409 });
+    }
+
     if (!cap.captain_verified) {
       return NextResponse.json({ error: "captain_not_verified" }, { status: 409 });
     }
 
-    if (cap.status === "confirmed") {
-      return NextResponse.json({ error: "already_confirmed" }, { status: 409 });
+    // Once the groups are drawn, new payments are closed: a team paid after the draw would be in no group.
+    const drawn = await admin.from("tournament_group_members").select("id").eq("tournament_id", String(t.id)).limit(1);
+    if (!drawn.error && (drawn.data ?? []).length > 0) {
+      return NextResponse.json(
+        { error: "The groups have already been drawn, so payments are closed. Contact staff if you need help.", code: "groups_already_drawn" },
+        { status: 409 },
+      );
+    }
+
+    // A checkout that is still open is finished, not duplicated.
+    if (await hasLiveCheckoutSession(admin, stripe, String(cap.id))) {
+      return NextResponse.json(
+        { error: "Your checkout is already open. Finish it, or wait a little and try again.", code: "checkout_already_started" },
+        { status: 409 },
+      );
     }
 
     const now = new Date();

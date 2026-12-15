@@ -3,7 +3,7 @@ import { fetchAdminUserIds } from "@/lib/push/adminUserIds";
 import { sendPushToUsers } from "@/lib/push/sendExpoPush";
 import { userHasAcceptedCurrentWaiver } from "@/lib/waiver/checkWaiverAccepted";
 import { getSupabaseAdmin, getSupabaseAnon } from "@/lib/server/runtimeClients";
-import { isActiveCaptainClaimStatus } from "@/lib/tournament/outdoorTournamentConstants";
+import { isActiveCaptainClaimStatus, isPaidOrReadyCaptainStatus } from "@/lib/tournament/outdoorTournamentConstants";
 import { resolveOutdoorHubRegionForUser } from "@/lib/tournament/resolveOutdoorHubRegionForUser";
 import { selectActiveOutdoorTournamentForRegion } from "@/lib/tournament/selectActiveOutdoorTournament";
 
@@ -58,6 +58,25 @@ export async function POST(req: Request) {
   const { data: t, error: tSelErr } = await selectActiveOutdoorTournamentForRegion(admin, resolvedRegion);
   if (tSelErr) return NextResponse.json({ error: tSelErr.message }, { status: 500 });
   if (!t) return NextResponse.json({ error: "no_active_tournament" }, { status: 404 });
+
+  // A claim that staff approved, or a team that has paid or been confirmed, is never overwritten by submitting again. (A rejected or
+  // expired claim, or one still waiting for staff, can be submitted again.)
+  const { data: mine } = await admin
+    .from("tournament_captains")
+    .select("status, captain_verified")
+    .eq("tournament_id", t.id)
+    .eq("user_id", u.user.id)
+    .maybeSingle();
+  if (mine) {
+    const st = String((mine as { status?: unknown }).status ?? "");
+    const approvedAndLive = (mine as { captain_verified?: unknown }).captain_verified === true && (st === "claim_submitted" || st === "payment_pending");
+    if (isPaidOrReadyCaptainStatus(st) || approvedAndLive) {
+      return NextResponse.json(
+        { error: "Your team is already claimed. You can't submit a new claim for it. Contact staff if something needs to change.", code: "claim_locked" },
+        { status: 409 },
+      );
+    }
+  }
 
   const startRaw = t.start_at;
   const startAtMs = typeof startRaw === "string" ? new Date(startRaw).getTime() : NaN;

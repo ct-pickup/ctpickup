@@ -28,7 +28,8 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "You need an approved account to view tournaments." }, { status: 403 });
   }
 
-  const loaded = await loadTournamentList(admin);
+  // Staff may see a test- tournament (to try it out); players never do, even while it is switched on.
+  const loaded = await loadTournamentList(admin, { includeTest: prof?.is_admin === true });
   if (!loaded.ok) return NextResponse.json({ error: loaded.error }, { status: 500 });
   return NextResponse.json({ tournaments: loaded.tournaments }, { headers: { "Cache-Control": "no-store" } });
 }

@@ -364,7 +364,20 @@ export async function POST(req: Request) {
       .select("user_id")
       .eq("tournament_id", tournament_id)
       .in("id", teams.map((x) => (x as { id: string }).id));
-    const ids = [...new Set((capPush || []).map((r: { user_id: string }) => r.user_id).filter(Boolean))];
+    // The captains and the players who accepted a place on a drawn team.
+    const rosterPush = await admin
+      .from("tournament_roster")
+      .select("user_id")
+      .eq("tournament_id", tournament_id)
+      .eq("status", "accepted")
+      .in("captain_id", teams.map((x) => (x as { id: string }).id));
+    const ids = [
+      ...new Set(
+        [...(capPush || []), ...(rosterPush.error ? [] : (rosterPush.data ?? []))]
+          .map((r: { user_id: string | null }) => r.user_id)
+          .filter((x): x is string => typeof x === "string" && x.length > 0),
+      ),
+    ];
     if (ids.length) {
       await sendPushToUsers(admin, ids, {
         title: "Bracket is live",

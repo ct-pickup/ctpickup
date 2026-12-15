@@ -9,8 +9,9 @@ import type { SupabaseClient } from "@supabase/supabase-js";
  *   - Safe to press twice: the second time changes nothing and says it was already finished.
  *   - Needs NO migration. "Finished" is not a new column: it is what is already true when the final has a result (its completed_at,
  *     which never goes away) and the tournament is no longer active and was not canceled. isFinished() below is that one definition.
- *   - The Home card and the Events section list only active tournaments (lib/tournament/tournamentList.ts), so a finished tournament
- *     leaves them as soon as it is switched off. The bracket stays readable to anyone who opens it.
+ *   - Players keep seeing a finished tournament and its final results for 24 hours after the final got its result
+ *     (lib/tournament/finishedGrace.ts: the Home card, the Events section and the Tournaments tab all read it), then it leaves them.
+ *     The bracket stays readable to anyone who opens it.
  */
 
 export type FinishOutcome =

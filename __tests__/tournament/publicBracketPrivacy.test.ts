@@ -158,7 +158,7 @@ describe("the player bracket response never carries private fields", () => {
     // And what a player is meant to see is there.
     expect(Object.keys(body).sort()).toEqual(["matches", "standings", "teams", "top_scorers", "upcoming"]);
     const alphas = body.teams.find((t: { id: string }) => t.id === "capA");
-    expect(Object.keys(alphas).sort()).toEqual(["id", "roster", "seed", "team_avg", "team_name"]);
+    expect(Object.keys(alphas).sort()).toEqual(["id", "roster", "roster_count", "seed", "team_avg", "team_name"]);
     expect(alphas.roster).toEqual(["Lee K.", "Sam R."]);
   });
 
@@ -173,9 +173,10 @@ describe("the player bracket response never carries private fields", () => {
   it("seeds and team averages come from the exact display rating only", async () => {
     const body = await (await get()).json();
     const by = Object.fromEntries(body.teams.map((t: { id: string; seed: number; team_avg: number }) => [t.id, t]));
-    // Field average of the rated players: (4 + 3 + 2) / 3 = 3. Alphas (4, 3) = 3.5. Bravos (2 and one unrated player at 3) = 2.5.
-    expect(by.capA).toMatchObject({ seed: 1, team_avg: 3.5 });
-    expect(by.capB).toMatchObject({ seed: 2, team_avg: 2.5 });
+    // Field average of the rated players: (4 + 3 + 2) / 3 = 3. Alphas (4, 3) rank first, Bravos (2 and one unrated player at 3) second.
+    // Both teams here have only two players, so no average leaves the server (it needs three; see fixTournamentAuditRound1.test.ts).
+    expect(by.capA).toMatchObject({ seed: 1, team_avg: null });
+    expect(by.capB).toMatchObject({ seed: 2, team_avg: null });
     expect(JSON.stringify(body)).not.toContain(SECRETS.rawScore);
   });
 
@@ -204,12 +205,12 @@ describe("the player bracket response never carries private fields", () => {
       captains: [{ id: "c1", team_name: "Solo", captain_instagram: SECRETS.instagram, captain_name: SECRETS.captainName, ip: SECRETS.ip, email: SECRETS.email }],
       matches: [{ id: "m1", stage: "group", match_number: 1, team_a_id: "c1", team_b_id: null, payment_status: "paid", flagged_reason: SECRETS.flagged }],
       standings: [{ id: "s1", team_id: "c1", group_id: "g", points: 3, user_agent: SECRETS.userAgent, stripe_id: SECRETS.payment }],
-      rosters: new Map([["c1", ["Sam R."]]]),
+      rosters: new Map([["c1", ["Sam R.", "Alex K.", "Jo P."]]]),
       seeds: [{ id: "c1", seed: 1, team_avg: 3.2 }],
       topScorers: [{ scorer_name: "Sam R.", goals: 2 }],
     });
     expectClean(out);
-    expect(out.teams[0]).toEqual({ id: "c1", team_name: "Solo", seed: 1, team_avg: 3.2, roster: ["Sam R."] });
+    expect(out.teams[0]).toEqual({ id: "c1", team_name: "Solo", seed: 1, team_avg: 3.2, roster: ["Sam R.", "Alex K.", "Jo P."], roster_count: 3 });
   });
 
   it("access rules are unchanged: no token is 401, an unapproved account is 403", async () => {
