@@ -14,6 +14,9 @@ import { resolveOutdoorHubRegionForUser } from "@/lib/tournament/resolveOutdoorH
 import { selectActiveOutdoorTournamentForRegion } from "@/lib/tournament/selectActiveOutdoorTournament";
 import { captainEntryCents, TOURNAMENT_MIN_CHARGED_PLAYERS, tournamentPriceInfo } from "@/shared/tournamentPrice";
 import { parsePaymentMode } from "@/shared/tournamentPayment";
+import { publicPersonName } from "@/lib/tournament/displayNames";
+import { selectRecentlyFinishedTournamentForRegion } from "@/lib/tournament/finishedGrace";
+import { isTestTournamentSlug } from "@/lib/tournament/testTournament";
 
 export const dynamic = "force-dynamic";
 
@@ -64,13 +67,26 @@ export async function GET(req: Request) {
 
     const resolvedRegion = await resolveOutdoorHubRegionForUser(supabase, userId, regionRaw || null);
 
-    const { data: t, error: tErr, matchStep } = await selectActiveOutdoorTournamentForRegion(
+    const { data: active, error: tErr } = await selectActiveOutdoorTournamentForRegion(
       supabase,
       resolvedRegion,
     );
 
     if (tErr) {
       return jsonSupabaseErrorResponse(ROUTE, "tournaments_active", tErr);
+    }
+
+    // No active tournament: one that was finished within the last 24 hours stays visible with its results.
+    let t = active ?? ((await selectRecentlyFinishedTournamentForRegion(supabase, resolvedRegion)) as typeof active);
+
+    // A test- tournament is never shown to players, even while it is switched on. Staff still see it.
+    if (t && isTestTournamentSlug(t.slug)) {
+      let isStaff = false;
+      if (userId) {
+        const { data: prof } = await supabase.from("profiles").select("is_admin").eq("id", userId).maybeSingle();
+        isStaff = prof?.is_admin === true;
+      }
+      if (!isStaff) t = null;
     }
 
     if (!t) {
@@ -111,7 +127,8 @@ export async function GET(req: Request) {
       .map((c) => ({
         id: c.id,
         team_name: String((c as { team_name?: unknown }).team_name ?? ""),
-        captain_name: String((c as { captain_name?: unknown }).captain_name ?? ""),
+        // "Sam R.", never a full name: this answer is open to anyone, signed in or not.
+        captain_name: publicPersonName((c as { captain_name?: unknown }).captain_name),
       }))
       .sort((a, b) => a.team_name.localeCompare(b.team_name));
 

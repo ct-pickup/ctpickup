@@ -12,6 +12,7 @@ import { HUB_REGIONS } from "@/lib/pickup/hubRegions";
 import { normalizeUsZipDigits } from "@/lib/zipRegion";
 import { PAID_OR_READY_CAPTAIN_STATUSES, isPaidOrReadyCaptainStatus } from "@/lib/tournament/outdoorTournamentConstants";
 import { isMissingColumn } from "@/lib/tournament/paymentConfig";
+import { sendCaptainNotice } from "@/lib/tournament/captainNotices";
 import { markCaptainPaid, undoCaptainPaid } from "@/lib/tournament/manualPayment";
 import { cleanPaymentInstructions, parsePaymentMode } from "@/shared/tournamentPayment";
 import { captainEntryCents } from "@/shared/tournamentPrice";
@@ -391,23 +392,46 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: true });
   }
 
-  if (action === "approve_captain_claim") {
+  if (action === "approve_captain_claim" || action === "reject_captain_claim") {
     const captain_id = String(body.captain_id || "").trim();
     if (!captain_id) return NextResponse.json({ error: "Missing captain_id." }, { status: 400 });
-    const { error } = await admin.from("tournament_captains").update({ captain_verified: true }).eq("id", captain_id);
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-    return NextResponse.json({ ok: true });
-  }
+    const capRes = await admin
+      .from("tournament_captains")
+      .select("id, user_id, tournament_id, status, captain_verified")
+      .eq("id", captain_id)
+      .maybeSingle();
+    if (capRes.error) return NextResponse.json({ error: capRes.error.message }, { status: 500 });
+    const cap = capRes.data as { id: string; user_id: string | null; tournament_id: string; status: string | null; captain_verified: boolean | null } | null;
+    if (!cap) return NextResponse.json({ error: "Captain claim not found." }, { status: 404 });
+    const status = String(cap.status ?? "");
+    const slugRes = await admin.from("tournaments").select("slug").eq("id", cap.tournament_id).maybeSingle();
+    const slug = (slugRes.data as { slug?: string | null } | null)?.slug ?? null;
+    const notify = (notice: "approved" | "rejected") =>
+      sendCaptainNotice(admin, { notice, userId: cap.user_id, tournamentId: String(cap.tournament_id), captainId: cap.id, slug });
 
-  if (action === "reject_captain_claim") {
-    const captain_id = String(body.captain_id || "").trim();
-    if (!captain_id) return NextResponse.json({ error: "Missing captain_id." }, { status: 400 });
+    if (action === "approve_captain_claim") {
+      if (status === "claim_rejected" || status === "released_expired") {
+        return NextResponse.json({ error: "This claim was rejected or has expired. The captain has to submit a new claim first.", code: "claim_closed" }, { status: 409 });
+      }
+      if (cap.captain_verified === true) return NextResponse.json({ ok: true, changed: false });
+      const { error } = await admin.from("tournament_captains").update({ captain_verified: true }).eq("id", captain_id);
+      if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      await notify("approved");
+      return NextResponse.json({ ok: true, changed: true });
+    }
+
+    // Reject: never on a team that has paid (that needs a refund or a cancel first, not a rejection).
+    if (isPaidOrReadyCaptainStatus(status)) {
+      return NextResponse.json({ error: "This team has already paid, so its claim can't be rejected. Undo the payment or refund it first.", code: "team_paid" }, { status: 409 });
+    }
+    if (status === "claim_rejected") return NextResponse.json({ ok: true, changed: false });
     const { error } = await admin
       .from("tournament_captains")
       .update({ captain_verified: false, status: "claim_rejected" })
       .eq("id", captain_id);
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-    return NextResponse.json({ ok: true });
+    await notify("rejected");
+    return NextResponse.json({ ok: true, changed: true });
   }
 
   if (action === "cancel_tournament") {
@@ -416,7 +440,7 @@ export async function POST(req: Request) {
 
     const { data: caps } = await admin
       .from("tournament_captains")
-      .select("user_id,status")
+      .select("id,user_id,status")
       .eq("tournament_id", tournament_id)
       .in("status", ["payment_received", "roster_pending", "verification_in_progress", "flagged_for_review", "confirmed"]);
 
@@ -434,6 +458,21 @@ export async function POST(req: Request) {
         body: "The tournament was canceled by staff. If you paid a captain entry fee, a refund has been started when possible.",
         data: { kind: "tournament_canceled", tournament_id },
       });
+    }
+    // The players who accepted a place on a paid team hear about it too (they paid nothing, so no refund line).
+    const capIds = (caps || []).map((c: { id: string }) => c.id).filter(Boolean);
+    if (capIds.length) {
+      const ros = await admin.from("tournament_roster").select("user_id").eq("tournament_id", tournament_id).eq("status", "accepted").in("captain_id", capIds);
+      const playerIds = [
+        ...new Set((ros.error ? [] : (ros.data ?? [])).map((r: { user_id: string | null }) => r.user_id).filter((x): x is string => typeof x === "string" && x.length > 0)),
+      ].filter((id) => !notifyIds.includes(id));
+      if (playerIds.length) {
+        await sendPushToUsers(admin, playerIds, {
+          title: "Tournament canceled",
+          body: "The tournament your team entered was canceled by staff.",
+          data: { kind: "tournament_canceled", tournament_id },
+        });
+      }
     }
 
     await enqueueRevalidateAndRun(admin, ["/tournament", "/status/tournament"]);

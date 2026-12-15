@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getSupabaseAdmin, getSupabaseAnon } from "@/lib/server/runtimeClients";
 import { loadPublicBracket } from "@/lib/tournament/publicBracket";
-import { userMayViewOutdoorTournamentBracket } from "@/lib/tournament/resolveOutdoorHubRegionForUser";
+import { bracketAccessForUser } from "@/lib/tournament/resolveOutdoorHubRegionForUser";
 
 export const runtime = "nodejs";
 
@@ -31,8 +31,12 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "Missing tournament_id query parameter" }, { status: 400 });
   }
 
-  const allowed = await userMayViewOutdoorTournamentBracket(admin, authedUser.id, tournament_id);
-  if (!allowed) {
+  const access = await bracketAccessForUser(admin, authedUser.id, tournament_id);
+  if (!access.ok) {
+    // A test- tournament answers like one that does not exist (the app shows the message and an empty bracket).
+    if (access.reason === "hidden" || access.reason === "not_found") {
+      return NextResponse.json({ error: "This tournament is not available." }, { status: 404 });
+    }
     return NextResponse.json({ error: "You need an approved account to view this bracket." }, { status: 403 });
   }
 

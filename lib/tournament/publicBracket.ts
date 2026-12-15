@@ -13,13 +13,21 @@ import { seedTeams, type SeededTeam } from "@/lib/tournament/seeding";
 export type PublicTeam = {
   id: string;
   team_name: string;
-  /** 1 is the strongest team by combined rating. Null when it cannot be worked out yet. */
+  /** 1 is the strongest team by average rating. Null until Generate Groups has run. */
   seed: number | null;
-  /** Team average of the exact display rating, two decimals. */
+  /**
+   * Team average of the exact display rating, two decimals. Null until Generate Groups has run, and null for a team with fewer than
+   * MIN_PLAYERS_FOR_PUBLIC_AVERAGE rostered players (one or two ratings are too easy to read back to a person).
+   */
   team_avg: number | null;
-  /** First name and last initial, e.g. "Sam R.". */
+  /** First name and last initial, e.g. "Sam R.". Empty until Generate Groups has run; use roster_count before that. */
   roster: string[];
+  /** How many players the team has (the captain and accepted roster players). Shown at any stage. */
+  roster_count: number;
 };
+
+/** A team average is only shown for a team with at least this many rostered players. */
+export const MIN_PLAYERS_FOR_PUBLIC_AVERAGE = 3;
 
 export type PublicMatch = {
   id: string;
@@ -160,6 +168,10 @@ export function applyDrawSeeds(seeds: readonly SeededTeam[], memberRows: readonl
 }
 
 export type PublicBracketInput = {
+  /** Generate Groups has run: only then do seeds, averages and roster names leave the server. Default true. */
+  drawn?: boolean;
+  /** Players per team, captain included. Falls back to the length of the roster names. */
+  rosterCounts?: ReadonlyMap<string, number>;
   /** Captain rows: only id and team_name are read. */
   captains: readonly Raw[];
   matches: readonly Raw[];
@@ -172,15 +184,19 @@ export type PublicBracketInput = {
 
 export function buildPublicBracket(input: PublicBracketInput): PublicBracket {
   const seedById = new Map(input.seeds.map((s) => [s.id, s]));
+  const drawn = input.drawn !== false;
   const teams: PublicTeam[] = input.captains.map((c) => {
     const id = String(c.id);
     const seed = seedById.get(id);
+    const names = input.rosters.get(id) ?? [];
+    const count = input.rosterCounts?.get(id) ?? names.length;
     return {
       id,
       team_name: str(c.team_name)?.trim() || "Team",
-      seed: seed?.seed ?? null,
-      team_avg: seed?.team_avg ?? null,
-      roster: [...(input.rosters.get(id) ?? [])],
+      seed: drawn ? (seed?.seed ?? null) : null,
+      team_avg: drawn && count >= MIN_PLAYERS_FOR_PUBLIC_AVERAGE ? (seed?.team_avg ?? null) : null,
+      roster: drawn ? [...names] : [],
+      roster_count: count,
     };
   });
 
@@ -259,8 +275,12 @@ export async function loadPublicBracket(
     for (const row of p.data ?? []) names.set(String(row.id), rosterDisplayName(row.first_name, row.last_name));
   }
 
-  const ratings = await loadExactRatings(admin, allUserIds);
-  const seeds = applyDrawSeeds(seedTeams(
+  // Before Generate Groups has run, no seed, average or player name is returned (so nothing is even looked up). The draw is "has run" when
+  // group members exist.
+  const drawn = (standingsRes.data ?? []).length > 0;
+  const rosterCounts = new Map([...membersByTeam].map(([id, set]) => [id, set.size]));
+  const ratings = drawn ? await loadExactRatings(admin, allUserIds) : new Map();
+  const seeds = !drawn ? [] : applyDrawSeeds(seedTeams(
     captains.map((c) => ({ id: String(c.id), team_name: str(c.team_name) ?? "Team", user_ids: [...(membersByTeam.get(String(c.id)) ?? [])] })),
     ratings,
   ), standingsRes.data ?? []);
@@ -289,6 +309,8 @@ export async function loadPublicBracket(
       standings: standingsRes.data ?? [],
       rosters,
       seeds,
+      drawn,
+      rosterCounts,
       topScorers: [...counts.entries()].map(([scorer_name, goals]) => ({ scorer_name, goals })),
     }),
   };

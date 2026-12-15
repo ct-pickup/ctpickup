@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { ensureTournamentTeamRoom } from "@/lib/chat/tournamentTeamRoom";
 import { sendPushToUsers } from "@/lib/push/sendExpoPush";
+import { sendCaptainNotice } from "@/lib/tournament/captainNotices";
 import { isPaidOrReadyCaptainStatus } from "@/lib/tournament/outdoorTournamentConstants";
 import { loadPaymentConfig } from "@/lib/tournament/paymentConfig";
 import { syncCaptainPlayersPaid } from "@/lib/tournament/syncCaptainPlayersPaid";
@@ -151,6 +152,9 @@ export async function undoCaptainPaid(admin: SupabaseClient, input: { tournament
     .eq("id", cap.id)
     .eq("status", cap.status);
   if (up.error) return { ok: false, status: 500, code: "failed", error: up.error.message };
+
+  // Tell the captain, in plain words (not for a test- tournament).
+  await sendCaptainNotice(admin, { notice: "payment_undone", userId: cap.user_id, tournamentId: input.tournamentId, captainId: cap.id, slug: g.slug });
 
   const audited = await audit(admin, input.actorId, "tournament_undo_paid", { tournament_id: input.tournamentId, captain_id: cap.id, team_name: cap.team_name, previous_status: cap.status, at: new Date().toISOString() });
   return { ok: true, changed: true, status: "claim_submitted", audited };
