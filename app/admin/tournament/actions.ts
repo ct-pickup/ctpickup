@@ -8,7 +8,8 @@ import { getAuthUserSafe, supabaseServer } from "@/lib/supabase/server";
 import { supabaseService } from "@/lib/supabase/service";
 import { deactivateActiveTournamentsInRegionBucket } from "@/lib/tournament/deactivateActiveByRegionBucket";
 import { lookupPickupPlayerByUsernameOrEmail } from "@/lib/pickup/lookupPlayerByIdentifier";
-import { setRangeOverride, setTournamentTimes, setTravelRange } from "@/lib/tournament/adminTournamentSettings";
+import { setRangeOverride, setTournamentFormat, setTournamentTimes, setTravelRange } from "@/lib/tournament/adminTournamentSettings";
+import { MAX_TOURNAMENT_TEAMS, MIN_TOURNAMENT_TEAMS } from "@/lib/tournament/tournamentFormat";
 import { tournamentTimeToUtcIso } from "@/lib/tournament/tournamentTime";
 
 async function assertAdmin(): Promise<string> {
@@ -100,8 +101,8 @@ export async function createTournament(formData: FormData) {
   if (!Number.isFinite(officialThreshold) || officialThreshold < 1) {
     redirect("/admin/tournament?e=" + encodeURIComponent("Official threshold must be at least 1."));
   }
-  if (!Number.isFinite(maxTeams) || maxTeams < 8 || maxTeams > 12) {
-    redirect("/admin/tournament?e=" + encodeURIComponent("Maximum teams must be between 8 and 12."));
+  if (!Number.isFinite(maxTeams) || maxTeams < MIN_TOURNAMENT_TEAMS || maxTeams > MAX_TOURNAMENT_TEAMS) {
+    redirect("/admin/tournament?e=" + encodeURIComponent(`Maximum teams must be between ${MIN_TOURNAMENT_TEAMS} and ${MAX_TOURNAMENT_TEAMS}.`));
   }
   if (officialThreshold > maxTeams) {
     redirect(
@@ -228,4 +229,21 @@ export async function saveTournamentTimes(formData: FormData) {
   revalidatePath("/admin/tournament");
   await enqueueRevalidateAndRun(supabaseService(), ["/tournament", "/status/tournament"]);
   back("ok", "times-saved");
+}
+
+/** Number of teams and group setup. After groups are drawn it needs the "I understand" box (confirm_wipe), like drawing the groups. */
+export async function saveTournamentFormat(formData: FormData) {
+  const actorId = await assertAdmin();
+  const r = await setTournamentFormat(supabaseService(), {
+    actorId,
+    tournamentId: String(formData.get("tournament_id") || "").trim(),
+    maxTeams: formData.get("max_teams"),
+    groupLayout: formData.get("group_layout") ?? "",
+    meetings: formData.get("group_meetings"),
+    fieldsPerGroup: formData.get("group_fields"),
+    confirmWipe: formData.get("confirm_wipe") === "on",
+  });
+  if (!r.ok) back("e", r.error);
+  revalidatePath("/admin/tournament");
+  back("ok", "format-saved");
 }

@@ -1,3 +1,4 @@
+import { flagOverCapacity } from "@/lib/tournament/capacity";
 import * as Sentry from "@sentry/nextjs";
 import { NextResponse } from "next/server";
 import type Stripe from "stripe";
@@ -229,6 +230,8 @@ async function fulfillTournament(
     .select("user_id,tournament_id,team_name")
     .eq("id", pay.captain_id)
     .maybeSingle();
+  // The money is already taken, so this cannot be refused. If it puts the tournament over its team limit, the admins are told.
+  if (capRow?.tournament_id) await flagOverCapacity(admin, String(capRow.tournament_id), String(pay.captain_id));
   if (capRow?.user_id && capRow.tournament_id) {
     await ensureTournamentTeamRoom(
       admin,

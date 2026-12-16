@@ -63,6 +63,7 @@ const TOURNAMENT_PUSH_KINDS = [
   "tournament_join_request",
   "tournament_join_decision",
   "tournament_captain_payment_confirmed",
+  "tournament_over_capacity",
 ];
 
 const token = (id: string) => `ExponentPushToken[dev-${id}]`;

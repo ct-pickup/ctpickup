@@ -14,12 +14,15 @@ import {
   clearActiveTournament,
   createTournament,
   saveRangeOverride,
+  saveTournamentFormat,
   saveTournamentTimes,
   saveTravelRange,
   setActiveTournament,
   updateTourneySubmission,
 } from "./actions";
 import { perPlayerText, teamPriceRangeText } from "@/shared/tournamentPrice";
+import { previewTournamentFormat } from "@/lib/tournament/adminTournamentSettings";
+import { parseGroupLayout, type FormatPlan } from "@/lib/tournament/tournamentFormat";
 
 export const dynamic = "force-dynamic";
 
@@ -52,10 +55,27 @@ type TourneyRow = Record<string, unknown> & {
   staff_announcement_at?: string | null;
 };
 
+function PlanSummary({ plan }: { plan: FormatPlan }) {
+  return (
+    <div className="space-y-1">
+      <ul className="list-disc pl-5">
+        {plan.groups.map((g) => (
+          <li key={g.name}>
+            Group {g.name}: {g.teams} teams, {g.matches} matches in {g.rounds} rounds
+          </li>
+        ))}
+      </ul>
+      <p>
+        Group stage: {plan.groupMatches} matches over {plan.groupRounds} rounds. Knockout: {plan.knockout.map((k) => k.label).join(", ")} ({plan.knockoutMatches} matches). The top 2 of each group go through ({plan.teamsAdvancing} teams).
+      </p>
+    </div>
+  );
+}
+
 export default async function AdminTournamentPage({
   searchParams,
 }: {
-  searchParams: Promise<{ decision?: string; ok?: string; e?: string }>;
+  searchParams: Promise<{ decision?: string; ok?: string; e?: string; pv?: string; layout?: string; meetings?: string; fields?: string; teams?: string }>;
 }) {
   const sp = await searchParams;
   const filterDecision = sp.decision;
@@ -80,6 +100,27 @@ export default async function AdminTournamentPage({
   ]);
 
   const active = activeT as TourneyRow | null;
+
+  // The saved settings of every tournament, with the matches and rounds they come to (shown before anyone confirms anything).
+  const formatByTournament = new Map<string, Awaited<ReturnType<typeof previewTournamentFormat>>>();
+  for (const t of (tournaments || []) as TourneyRow[]) {
+    const proposed = sp.pv === t.id;
+    formatByTournament.set(
+      t.id,
+      await previewTournamentFormat(
+        supabase,
+        t.id,
+        proposed
+          ? {
+              layout: parseGroupLayout(sp.layout),
+              meetings: Number(sp.meetings) === 2 ? 2 : 1,
+              fields: Math.max(1, Math.min(8, Math.round(Number(sp.fields)) || 2)),
+              ...(Number(sp.teams) ? { teamCount: Math.round(Number(sp.teams)) } : {}),
+            }
+          : undefined,
+      ),
+    );
+  }
 
   let captains: Record<string, unknown>[] = [];
   let captainsErr: string | null = null;
@@ -148,6 +189,7 @@ export default async function AdminTournamentPage({
             {sp.ok === "exception-saved" && "Exception saved. That player can now be invited to or join that team."}
             {sp.ok === "exception-removed" && "Exception removed."}
             {sp.ok === "times-saved" && "Times saved."}
+            {sp.ok === "format-saved" && "Teams and groups saved. They apply the next time the groups are drawn."}
           </div>
         ) : null}
         {sp.e ? (
@@ -338,6 +380,84 @@ export default async function AdminTournamentPage({
                   ) : (
                     <p className="mt-3 text-caption text-muted">To allow a single player despite the range, make this tournament live first so its teams are listed.</p>
                   )}
+                </details>
+              );
+            })}
+          </div>
+
+          <div className="space-y-4 border-t border-line pt-6">
+            <div>
+              <h3 className="text-small font-semibold text-ink">Teams and groups</h3>
+              <p className="mt-1 text-small text-muted">
+                Choose how many teams the tournament takes (8 to 16) and how the groups are split. Leave the group sizes empty to use the default for the number of teams.
+                Press &ldquo;Show matches and rounds&rdquo; to see what a setup comes to before you save it.
+              </p>
+            </div>
+            {((tournaments || []) as TourneyRow[]).map((t) => {
+              const f = formatByTournament.get(t.id);
+              const settings = f && f.ok ? f.settings : null;
+              const pv = f && f.ok ? f.preview : null;
+              const proposed = sp.pv === t.id;
+              return (
+                <details key={`format-${t.id}`} open={proposed} className="rounded-button border border-line p-3">
+                  <summary className="cursor-pointer text-small font-semibold text-ink">
+                    {t.title}{" "}
+                    <span className="font-normal text-muted">
+                      · up to {settings?.maxTeams ?? t.max_teams ?? "?"} teams · {settings?.groupLayout ? `groups ${settings.groupLayout.join(" + ")}` : "default groups"} · {settings?.meetings === 2 ? "twice each" : "once each"} · {settings?.fieldsPerGroup ?? 2} fields per group
+                    </span>
+                  </summary>
+                  <div className="mt-3 grid gap-4 sm:grid-cols-2">
+                    <form method="get" action="/admin/tournament" className="space-y-2">
+                      <input type="hidden" name="pv" value={t.id} />
+                      <div className="text-small font-semibold text-ink">Try a setup</div>
+                      <label className="flex flex-col gap-1 text-small text-ink">Teams to plan for
+                        <input name="teams" type="number" min={8} max={16} defaultValue={proposed ? sp.teams : pv?.paidTeams && pv.paidTeams >= 8 ? pv.paidTeams : settings?.maxTeams} className="rounded-button border border-line bg-overlay-subtle px-2 py-1 text-small text-ink" />
+                      </label>
+                      <label className="flex flex-col gap-1 text-small text-ink">Group sizes (for example 7,7)
+                        <input name="layout" defaultValue={proposed ? sp.layout : settings?.groupLayout?.join(",") ?? ""} placeholder="empty = default" className="rounded-button border border-line bg-overlay-subtle px-2 py-1 text-small text-ink" />
+                      </label>
+                      <label className="flex flex-col gap-1 text-small text-ink">Times each pair plays
+                        <select name="meetings" defaultValue={proposed ? sp.meetings : String(settings?.meetings ?? 1)} className="rounded-button border border-line bg-overlay-subtle px-2 py-1 text-small text-ink">
+                          <option value="1">Once</option>
+                          <option value="2">Twice</option>
+                        </select>
+                      </label>
+                      <label className="flex flex-col gap-1 text-small text-ink">Fields per group
+                        <input name="fields" type="number" min={1} max={8} defaultValue={proposed ? sp.fields : settings?.fieldsPerGroup ?? 2} className="rounded-button border border-line bg-overlay-subtle px-2 py-1 text-small text-ink" />
+                      </label>
+                      <button type="submit" className="rounded-button border border-line px-3 py-1 text-caption font-semibold text-ink">Show matches and rounds</button>
+                    </form>
+                    <div className="space-y-1 text-small text-ink">
+                      <div className="font-semibold">{proposed ? "This setup would give" : "The saved setup gives"}</div>
+                      {pv?.error ? <p className="text-coral-text">{pv.error}</p> : null}
+                      {pv?.plan ? <PlanSummary plan={pv.plan} /> : null}
+                      {pv ? <p className="text-caption text-muted">{pv.paidTeams} teams have paid so far. Planned for {pv.teamCount} teams{pv.usingDefaultLayout ? " (default groups)" : ""}.</p> : null}
+                    </div>
+                  </div>
+                  <form action={saveTournamentFormat} className="mt-4 space-y-2 border-t border-line pt-3">
+                    <input type="hidden" name="tournament_id" value={t.id} />
+                    <div className="grid gap-2 sm:grid-cols-4">
+                      <label className="flex flex-col gap-1 text-small text-ink">Most teams
+                        <input name="max_teams" type="number" min={8} max={16} defaultValue={settings?.maxTeams ?? 12} className="rounded-button border border-line bg-overlay-subtle px-2 py-1 text-small text-ink" />
+                      </label>
+                      <label className="flex flex-col gap-1 text-small text-ink">Group sizes
+                        <input name="group_layout" defaultValue={proposed ? sp.layout : settings?.groupLayout?.join(",") ?? ""} placeholder="empty = default" className="rounded-button border border-line bg-overlay-subtle px-2 py-1 text-small text-ink" />
+                      </label>
+                      <label className="flex flex-col gap-1 text-small text-ink">Times each pair plays
+                        <select name="group_meetings" defaultValue={proposed ? sp.meetings : String(settings?.meetings ?? 1)} className="rounded-button border border-line bg-overlay-subtle px-2 py-1 text-small text-ink">
+                          <option value="1">Once</option>
+                          <option value="2">Twice</option>
+                        </select>
+                      </label>
+                      <label className="flex flex-col gap-1 text-small text-ink">Fields per group
+                        <input name="group_fields" type="number" min={1} max={8} defaultValue={proposed ? sp.fields : settings?.fieldsPerGroup ?? 2} className="rounded-button border border-line bg-overlay-subtle px-2 py-1 text-small text-ink" />
+                      </label>
+                    </div>
+                    <label className="flex items-center gap-2 text-small text-ink">
+                      <input type="checkbox" name="confirm_wipe" /> The groups are already drawn: I understand a new setup only applies when the groups are drawn again, which deletes every match.
+                    </label>
+                    <button type="submit" className="rounded-button bg-pitch px-3 py-1 text-caption font-semibold text-on-pitch">Save teams and groups</button>
+                  </form>
                 </details>
               );
             })}

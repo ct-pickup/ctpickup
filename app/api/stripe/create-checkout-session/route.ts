@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { tournamentError } from "@/lib/tournament/errorMessages";
+import { loadCapacity } from "@/lib/tournament/capacity";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { requestSiteUrlFromRequest } from "@/lib/requestSiteUrl";
 import { userHasAcceptedCurrentWaiver } from "@/lib/waiver/checkWaiverAccepted";
@@ -109,6 +110,10 @@ export async function POST(req: Request) {
     if (!cap.captain_verified) {
       return NextResponse.json({ error: "captain_not_verified" }, { status: 409 });
     }
+
+    // The last place cannot be paid for twice: once every place is taken, no further checkout starts (the 13th team of 12, for example).
+    const room = await loadCapacity(admin, String(t.id));
+    if (room.ok && room.capacity.full) return tournamentError("tournament_full", 409);
 
     // Once the groups are drawn, new payments are closed: a team paid after the draw would be in no group.
     const drawn = await admin.from("tournament_group_members").select("id").eq("tournament_id", String(t.id)).limit(1);

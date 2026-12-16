@@ -1,3 +1,4 @@
+import { loadCapacity } from "@/lib/tournament/capacity";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { ensureTournamentTeamRoom } from "@/lib/chat/tournamentTeamRoom";
 import { sendPushToUsers } from "@/lib/push/sendExpoPush";
@@ -92,6 +93,12 @@ export async function markCaptainPaid(admin: SupabaseClient, input: { tournament
   }
   if (cap.captain_verified !== true) {
     return { ok: false, status: 409, code: "not_approved", error: "Approve this captain's claim first, then mark them paid." };
+  }
+
+  // Every place is taken: this team would be over the limit. Raise the limit first (tournament settings) or free a place.
+  const room = await loadCapacity(admin, input.tournamentId);
+  if (room.ok && room.capacity.full) {
+    return { ok: false, status: 409, code: "tournament_full", error: `All ${room.capacity.max} team places are taken. Raise the maximum number of teams in the tournament settings, or free a place, before marking another team paid.` };
   }
 
   const now = new Date().toISOString();

@@ -10,3 +10,5 @@ alter table public.tournaments add column if not exists venue text;
 alter table public.tournaments add column if not exists venue_zip_code text;
 -- The audit table the admin actions write to (who did what and why). Same columns the code writes: actor_id, action, detail.
 create table if not exists public.admin_audit_log (id uuid primary key default gen_random_uuid(), actor_id uuid, action text, detail jsonb, created_at timestamptz not null default now());
+-- Group table places (the standings columns the app reads). seed, pot and draw_avg come from migration 20261109000000, which the tests apply themselves.
+create table if not exists public.tournament_group_members (id uuid primary key default gen_random_uuid(), group_id uuid, tournament_id uuid references public.tournaments(id) on delete cascade, team_id uuid, wins int default 0, draws int default 0, losses int default 0, goals_for int default 0, goals_against int default 0, goal_difference int default 0, points int default 0);
