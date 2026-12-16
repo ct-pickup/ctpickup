@@ -27,6 +27,8 @@ psql -q -d "$DB" -f "$DIR/05_tournament_stubs.sql" >/dev/null 2>&1
 # tournament_captains with production's two CHECK constraints (not in any migration), and the manual payment columns on tournaments
 psql -q -d "$DB" -f "$DIR/06_tournament_captains_prod_constraints.sql" >/dev/null 2>&1
 run "$MIG/20261107000000_tournament_manual_payments.sql"
+# the three roster tables as production has them (the repo migration never reshaped them)
+psql -q -d "$DB" -f "$DIR/07_tournament_roster_tables_prod_shape.sql" >/dev/null 2>&1
 psql -q -d "$DB" -c "alter table public.tournament_roster add column if not exists tournament_id uuid, add column if not exists invited_at timestamptz, add column if not exists responded_at timestamptz;" >/dev/null
 run "$MIG/20261104000000_tournament_rated_and_match_runs.sql"
 run "$DIR/20_production_shape.sql"
