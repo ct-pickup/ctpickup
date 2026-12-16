@@ -13,6 +13,7 @@ function travelRefusal(d: Extract<TravelDecision, { ok: false }>): NextResponse 
   if (d.code === "lookup_failed") return NextResponse.json({ error: d.detail || "Could not check the travel range. Please try again." }, { status: 500 });
   return tournamentError("player_outside_tournament_drive_range", 400);
 }
+import { effectiveRosterCap, rosterIsFull, rosterSlotsOpen } from "@/lib/tournament/rosterCap";
 import { joinRequestForApp, joinRequestPersonColumn, personOfJoinRequest } from "@/lib/tournament/joinRequestPerson";
 
 export const runtime = "nodejs";
@@ -89,16 +90,15 @@ export async function GET(req: Request) {
 
     for (const c of caps || []) {
       const capId = String((c as { id: string }).id);
-      const expected = Number((c as { expected_players?: unknown }).expected_players ?? 0) || 0;
       const { data: roster } = await admin.from("tournament_roster").select("status").eq("captain_id", capId);
       const used = rosterSlotsUsed((roster || []) as { status: string }[]);
-      const capSlots = Math.max(0, expected - 1);
+      const rawExpected = (c as { expected_players?: unknown }).expected_players;
       teams.push({
         captain_id: capId,
         team_name: String((c as { team_name?: string }).team_name ?? ""),
         captain_name: String((c as { captain_name?: string }).captain_name ?? ""),
-        expected_players: expected,
-        spots_remaining: Math.max(0, capSlots - used),
+        expected_players: effectiveRosterCap(rawExpected),
+        spots_remaining: rosterSlotsOpen(rawExpected, used),
       });
     }
 
@@ -221,7 +221,8 @@ export async function GET(req: Request) {
   });
 
   return NextResponse.json({
-    captain: cap,
+    // The released app shows `captain.expected_players` as the roster cap, so send the effective one.
+    captain: { ...cap, expected_players: effectiveRosterCap(cap.expected_players) },
     roster,
     join_requests,
   });
@@ -279,9 +280,7 @@ export async function POST(req: Request) {
 
     const { data: rosterList } = await admin.from("tournament_roster").select("status").eq("captain_id", captain_id);
     const used = rosterSlotsUsed((rosterList || []) as { status: string }[]);
-    const expected = Number(cap.expected_players ?? 0) || 0;
-    const capSlots = Math.max(0, expected - 1);
-    if (used >= capSlots) return tournamentError("roster_full", 409);
+    if (rosterIsFull(cap.expected_players, used)) return tournamentError("roster_full", 409);
 
     const { data: existing } = await admin
       .from("tournament_roster")
@@ -423,9 +422,7 @@ export async function POST(req: Request) {
 
     const { data: rosterList } = await admin.from("tournament_roster").select("status").eq("captain_id", captain_id);
     const used = rosterSlotsUsed((rosterList || []) as { status: string }[]);
-    const expected = Number(cap.expected_players ?? 0) || 0;
-    const capSlots = Math.max(0, expected - 1);
-    if (used >= capSlots) return tournamentError("roster_full", 409);
+    if (rosterIsFull(cap.expected_players, used)) return tournamentError("roster_full", 409);
 
     const { data: requesterProf, error: reqProfErr } = await admin
       .from("profiles")
@@ -547,9 +544,7 @@ export async function POST(req: Request) {
 
     const { data: rosterList } = await admin.from("tournament_roster").select("status").eq("captain_id", reqRow.captain_id);
     const used = rosterSlotsUsed((rosterList || []) as { status: string }[]);
-    const expected = Number(cap.expected_players ?? 0) || 0;
-    const capSlots = Math.max(0, expected - 1);
-    if (used >= capSlots) return tournamentError("roster_full", 409);
+    if (rosterIsFull(cap.expected_players, used)) return tournamentError("roster_full", 409);
 
     const { data: existingR } = await admin
       .from("tournament_roster")

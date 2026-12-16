@@ -161,7 +161,10 @@ function flows(label: string) {
     it("only the captain can answer a request, and a full team refuses the approval", async () => {
       const req = (await post(P1, { action: "request_join", captain_id: CAP, tournament_id: T })).json.request;
       expect((await post(P2, { action: "respond_request", request_id: req.id, approve: true })).status).toBe(403);
-      q(`insert into public.tournament_roster (tournament_id, captain_id, user_id, status) values ('${T}', '${CAP}', '${P2}', 'accepted'), ('${T}', '${CAP}', '${P3}', 'accepted'), ('${T}', '${CAP}', '${uuid(4399)}', 'accepted')`);
+      // A team that typed 4 players can still grow to the default cap of 10 (captain + 9), so fill all 9 other slots.
+      const fillers = Array.from({ length: 9 }, (_, i) => uuid(4390 + i));
+      q(`insert into auth.users (id) values ${fillers.map((f) => `('${f}')`).join(",")} on conflict do nothing`);
+      q(`insert into public.tournament_roster (tournament_id, captain_id, user_id, status) values ${fillers.map((f) => `('${T}', '${CAP}', '${f}', 'accepted')`).join(",")}`);
       const full = await post(CAPTAIN, { action: "respond_request", request_id: req.id, approve: true });
       expect(full.status).toBe(409);
       expect(full.json.code).toBe("roster_full");
