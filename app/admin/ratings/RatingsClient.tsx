@@ -7,6 +7,7 @@ import { formatStars } from "@/lib/ratings/starScale";
 import RatingRow from "./RatingRow";
 import { useRowSaver } from "./useRowSaver";
 import { useVerifier } from "./useVerifier";
+import { canMarkElite } from "@/lib/ratings/eligibility";
 import { ratingWarning } from "@/lib/ratings/ratingWarning";
 import AllPlayersPanel from "./AllPlayersPanel";
 import type { Board, BoardPlayer, TournamentChoice } from "@/lib/ratings/adminSetRating";
@@ -77,9 +78,9 @@ export default function RatingsClient() {
     url: API,
     current: (id) => listRef.current.find((x) => x.user_id === id)?.rating ?? null,
     tournamentId: () => tid,
-    onSaved: (id, rating) => {
+    onSaved: (id, rating, extra) => {
       setJustRated((s) => new Set(s).add(id));
-      setBoard((b) => (b ? { ...b, players: b.players.map((x) => (x.user_id === id ? { ...x, rating, rated: true, manual: true } : x)), rated_count: b.players.filter((x) => x.rated || x.user_id === id).length } : b));
+      setBoard((b) => (b ? { ...b, players: b.players.map((x) => (x.user_id === id ? { ...x, rating, rated: true, manual: true, ...(extra?.reliabilityRaised ? { star_cap: 5, star_cap_if_verified: 5 } : {}) } : x)), rated_count: b.players.filter((x) => x.rated || x.user_id === id).length } : b));
     },
     focusNext: (id) => {
       const l = listRef.current;
@@ -169,6 +170,11 @@ export default function RatingsClient() {
                 onVerifyAsk={() => verifier.ask(p.user_id)}
                 onVerifyCancel={() => verifier.cancel(p.user_id)}
                 onVerifyConfirm={() => void verifier.confirm(p.user_id)}
+                canElite={canMarkElite(p)}
+                elite={saver.elite.has(p.user_id)}
+                onEliteChange={(on) => saver.setElite(p.user_id, on)}
+                onEliteConfirm={() => void saver.confirmElite(p.user_id)}
+                onEliteCancel={() => saver.cancelElite(p.user_id)}
               />
             ))}
           </ul>

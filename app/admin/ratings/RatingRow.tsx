@@ -3,6 +3,7 @@
 import { formatStars } from "@/lib/ratings/starScale";
 import type { RowState } from "@/lib/ratings/rowSave";
 import { verifyPrompt, type VerifyState } from "@/lib/ratings/verifyFlow";
+import { elitePrompt } from "@/lib/ratings/eligibility";
 
 /** One player row, the same on the Teams tab and the All players tab: name, stars now, unrated tag, one number box, check mark, error, previous value and Undo. */
 export default function RatingRow(props: {
@@ -23,6 +24,12 @@ export default function RatingRow(props: {
   onVerifyAsk: () => void;
   onVerifyCancel: () => void;
   onVerifyConfirm: () => void;
+  /** Verified players below 85 reliability get the "Known elite player" tick. */
+  canElite: boolean;
+  elite: boolean;
+  onEliteChange: (on: boolean) => void;
+  onEliteConfirm: () => void;
+  onEliteCancel: () => void;
   onBlur: () => void;
   onUndo: (previous: number) => void;
 }) {
@@ -84,6 +91,25 @@ export default function RatingRow(props: {
           ) : null}
         </div>
       </div>
+      {props.canElite ? (
+        <label className="mt-2 flex min-h-[48px] items-center gap-3 text-small text-ink">
+          <input type="checkbox" className="h-6 w-6" checked={props.elite} onChange={(e) => props.onEliteChange(e.target.checked)} />
+          Known elite player (sets reliability to 85 when you save)
+        </label>
+      ) : null}
+      {st?.status === "confirming" ? (
+        <div role="alertdialog" aria-label={`Known elite player ${name}`} className="mt-2 space-y-2 rounded-card border border-line bg-overlay-subtle p-3">
+          <p className="text-small font-semibold text-ink">{elitePrompt(name)}</p>
+          <div className="flex gap-2">
+            <button type="button" onClick={props.onEliteCancel} className="inline-flex min-h-[48px] flex-1 items-center justify-center rounded-button border border-line bg-card px-4 text-small font-semibold text-ink">
+              Cancel
+            </button>
+            <button type="button" onClick={props.onEliteConfirm} className="inline-flex min-h-[48px] flex-1 items-center justify-center rounded-button bg-pitch px-4 text-small font-semibold text-on-pitch">
+              Save as known elite
+            </button>
+          </div>
+        </div>
+      ) : null}
       {props.verifyState?.status === "confirming" || props.verifyState?.status === "verifying" ? (
         <div role="alertdialog" aria-label={`Verify ${name}`} className="mt-2 space-y-2 rounded-card border border-line bg-overlay-subtle p-3">
           <p className="text-small font-semibold text-ink">{verifyPrompt(name)}</p>

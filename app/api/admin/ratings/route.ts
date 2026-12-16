@@ -45,15 +45,16 @@ export async function POST(req: Request) {
   const guard = await requireAdminBearer(req);
   if (!guard.ok) return guard.response;
   try {
-    const body = (await req.json().catch(() => ({}))) as { user_id?: unknown; rating?: unknown; tournament_id?: unknown };
+    const body = (await req.json().catch(() => ({}))) as { user_id?: unknown; rating?: unknown; tournament_id?: unknown; known_elite?: unknown };
     const result = await setPlayerRating(getSupabaseAdmin(), {
       adminId: guard.userId,
       userId: typeof body.user_id === "string" ? body.user_id : "",
       rating: body.rating,
       tournamentId: typeof body.tournament_id === "string" ? body.tournament_id : null,
+      knownElite: body.known_elite === true,
     });
     if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status });
-    return NextResponse.json({ ok: true, changed: result.changed, previous: result.previous, rating: result.rating, note: result.note });
+    return NextResponse.json({ ok: true, changed: result.changed, previous: result.previous, rating: result.rating, note: result.note, reliability_raised: result.reliability_raised });
   } catch (err) {
     Sentry.captureException(err);
     return NextResponse.json({ error: "Something went wrong. Try again." }, { status: 500 });

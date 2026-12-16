@@ -5,6 +5,7 @@ import type { AllPlayer } from "@/lib/ratings/allPlayers";
 import RatingRow from "./RatingRow";
 import { useRowSaver } from "./useRowSaver";
 import { useVerifier } from "./useVerifier";
+import { canMarkElite } from "@/lib/ratings/eligibility";
 import { ratingWarning } from "@/lib/ratings/ratingWarning";
 
 type Api = (method: "GET" | "POST", url: string, body?: unknown) => Promise<{ status: number; json: Record<string, unknown> | null }>;
@@ -66,7 +67,7 @@ export default function AllPlayersPanel({ api }: { api: Api }) {
     url: API,
     current: (id) => playersRef.current.find((x) => x.user_id === id)?.rating ?? null,
     tournamentId: () => null, // the same route and the same function as the team list: no second way to rate
-    onSaved: (id, rating) => setPlayers((list) => list.map((x) => (x.user_id === id ? { ...x, rating, rated: true, manual: true } : x))),
+    onSaved: (id, rating, extra) => setPlayers((list) => list.map((x) => (x.user_id === id ? { ...x, rating, rated: true, manual: true, ...(extra?.reliabilityRaised ? { star_cap: 5, star_cap_if_verified: 5 } : {}) } : x))),
     focusNext: (id) => {
       const list = playersRef.current;
       const nxt = list[list.findIndex((x) => x.user_id === id) + 1];
@@ -123,6 +124,11 @@ export default function AllPlayersPanel({ api }: { api: Api }) {
             onVerifyAsk={() => verifier.ask(p.user_id)}
             onVerifyCancel={() => verifier.cancel(p.user_id)}
             onVerifyConfirm={() => void verifier.confirm(p.user_id)}
+            canElite={canMarkElite(p)}
+            elite={saver.elite.has(p.user_id)}
+            onEliteChange={(on) => saver.setElite(p.user_id, on)}
+            onEliteConfirm={() => void saver.confirmElite(p.user_id)}
+            onEliteCancel={() => saver.cancelElite(p.user_id)}
           />
         ))}
       </ul>
