@@ -4,7 +4,7 @@
  * as the weakest or the strongest team.
  */
 
-export type ExactRatingLike = { exact: number; ratedGames: number | null };
+export type ExactRatingLike = { exact: number; ratedGames: number | null; manual?: boolean };
 
 export type SeedTeamInput = {
   id: string;
@@ -23,10 +23,10 @@ export type SeededTeam = {
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
-/** Rated means a usable exact rating and at least one rated game when the game count is known. */
+/** Rated means a usable exact rating and at least one rated game when the game count is known, or a rating an admin set by hand. */
 export function ratedValue(r: ExactRatingLike | undefined | null): number | null {
   if (!r || !Number.isFinite(r.exact)) return null;
-  if (r.ratedGames != null && r.ratedGames <= 0) return null;
+  if (r.ratedGames != null && r.ratedGames <= 0 && !r.manual) return null;
   return r.exact;
 }
 

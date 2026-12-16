@@ -280,7 +280,7 @@ export async function loadPublicBracket(
   // group members exist.
   const drawn = (standingsRes.data ?? []).length > 0;
   const rosterCounts = new Map([...membersByTeam].map(([id, set]) => [id, set.size]));
-  const ratings = drawn ? await loadExactRatings(admin, allUserIds) : new Map();
+  const ratings = drawn ? await loadExactRatings(admin, allUserIds, { includeManual: true }) : new Map();
   const seeds = !drawn ? [] : applyDrawSeeds(seedTeams(
     captains.map((c) => ({ id: String(c.id), team_name: str(c.team_name) ?? "Team", user_ids: [...(membersByTeam.get(String(c.id)) ?? [])] })),
     ratings,

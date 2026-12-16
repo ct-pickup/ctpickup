@@ -12,6 +12,7 @@ const SECTIONS = [
   { href: "/admin/payments", label: "Payments" },
   { href: "/admin/tournament", label: "Tournaments" },
   { href: "/admin/scoring", label: "Scoring" },
+  { href: "/admin/ratings", label: "Ratings" },
   { href: "/admin/esports", label: "Esports" },
   { href: "/admin/pickup", label: "Pickups", activeMatch: "exact" as const },
   { href: "/admin/pickup/standing", label: "Pickup standing" },
