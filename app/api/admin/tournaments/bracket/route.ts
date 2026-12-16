@@ -281,7 +281,7 @@ export async function POST(req: Request) {
     // THE SEEDED DRAW: rank by the average exact rating of each team's players (current ratings, read now), split into pots of one team per
     // group, deal each pot across the groups at random. A rating read that fails leaves nobody rated, which is a plain random draw.
     const allUserIds = [...new Set([...membersByTeam.values()].flat())];
-    const ratings = await loadExactRatings(admin, allUserIds);
+    const ratings = await loadExactRatings(admin, allUserIds, { includeManual: true });
     const avgs = seedTeams(
       teams.map((t) => ({ id: String((t as { id: string }).id), team_name: String((t as { team_name?: string }).team_name ?? "Team"), user_ids: membersByTeam.get(String((t as { id: string }).id)) ?? [] })),
       ratings,
