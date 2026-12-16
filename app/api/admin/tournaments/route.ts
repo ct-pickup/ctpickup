@@ -12,7 +12,8 @@ import { HUB_REGIONS } from "@/lib/pickup/hubRegions";
 import { normalizeUsZipDigits } from "@/lib/zipRegion";
 import { PAID_OR_READY_CAPTAIN_STATUSES, isPaidOrReadyCaptainStatus } from "@/lib/tournament/outdoorTournamentConstants";
 import { isMissingColumn } from "@/lib/tournament/paymentConfig";
-import { setRangeOverride, setTournamentTimes, setTravelRange } from "@/lib/tournament/adminTournamentSettings";
+import { previewTournamentFormat, setRangeOverride, setTournamentFormat, setTournamentTimes, setTravelRange } from "@/lib/tournament/adminTournamentSettings";
+import { MAX_TOURNAMENT_TEAMS, MIN_TOURNAMENT_TEAMS, parseGroupLayout } from "@/lib/tournament/tournamentFormat";
 import { tournamentTimeToUtcIso } from "@/lib/tournament/tournamentTime";
 import { sendCaptainNotice } from "@/lib/tournament/captainNotices";
 import { markCaptainPaid, undoCaptainPaid } from "@/lib/tournament/manualPayment";
@@ -225,8 +226,8 @@ export async function POST(req: Request) {
     if (!Number.isFinite(officialThreshold) || officialThreshold < 1) {
       return NextResponse.json({ error: "Official threshold must be at least 1." }, { status: 400 });
     }
-    if (!Number.isFinite(maxTeams) || maxTeams < 8 || maxTeams > 12) {
-      return NextResponse.json({ error: "Max teams must be between 8 and 12." }, { status: 400 });
+    if (!Number.isFinite(maxTeams) || maxTeams < MIN_TOURNAMENT_TEAMS || maxTeams > MAX_TOURNAMENT_TEAMS) {
+      return NextResponse.json({ error: `Max teams must be between ${MIN_TOURNAMENT_TEAMS} and ${MAX_TOURNAMENT_TEAMS}.` }, { status: 400 });
     }
     if (officialThreshold > maxTeams) {
       return NextResponse.json({ error: "Official threshold cannot exceed max teams." }, { status: 400 });
@@ -346,6 +347,34 @@ export async function POST(req: Request) {
     if (!r.ok) return NextResponse.json({ error: r.error, code: r.code }, { status: r.status });
     revalidatePath("/admin/tournament");
     return NextResponse.json({ ok: true, ...r.data });
+  }
+
+  if (action === "set_tournament_format") {
+    const r = await setTournamentFormat(admin, {
+      actorId: guard.userId,
+      tournamentId: String(body.tournament_id || "").trim(),
+      maxTeams: body.max_teams,
+      groupLayout: body.group_layout,
+      meetings: body.group_meetings,
+      fieldsPerGroup: body.group_fields,
+      confirmWipe: body.confirm_wipe === true,
+    });
+    if (!r.ok) return NextResponse.json({ error: r.error, code: r.code, needs_confirm: r.code === "confirm_required" || undefined }, { status: r.status });
+    revalidatePath("/admin/tournament");
+    return NextResponse.json({ ok: true, ...r.data });
+  }
+
+  if (action === "preview_tournament_format") {
+    // Shows the number of matches and rounds BEFORE anything is saved or drawn.
+    const layout = body.group_layout !== undefined ? parseGroupLayout(body.group_layout) : undefined;
+    const r = await previewTournamentFormat(admin, String(body.tournament_id || "").trim(), {
+      ...(layout !== undefined ? { layout } : {}),
+      ...(body.group_meetings !== undefined ? { meetings: Number(body.group_meetings) === 2 ? 2 : 1 } : {}),
+      ...(body.group_fields !== undefined ? { fields: Math.max(1, Math.min(8, Math.round(Number(body.group_fields)) || 2)) } : {}),
+      ...(body.team_count !== undefined ? { teamCount: Math.round(Number(body.team_count)) } : {}),
+    });
+    if (!r.ok) return NextResponse.json({ error: r.error }, { status: 500 });
+    return NextResponse.json({ ok: true, settings: r.settings, preview: r.preview });
   }
 
   if (action === "set_payment_options") {

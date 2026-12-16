@@ -21,15 +21,14 @@ export type GroupDraw = {
   pot_size: number;
 };
 
-export const GROUP_NAMES = ["A", "B", "C"] as const;
+import { GROUP_NAMES, defaultGroupSizes } from "@/lib/tournament/tournamentFormat";
 
-export function getGroupConfig(teamCount: number): { groupCount: number; teamsPerGroup: number[] } {
-  if (teamCount === 8) return { groupCount: 2, teamsPerGroup: [4, 4] };
-  if (teamCount === 9) return { groupCount: 3, teamsPerGroup: [3, 3, 3] };
-  if (teamCount === 10) return { groupCount: 2, teamsPerGroup: [5, 5] };
-  if (teamCount === 11) return { groupCount: 3, teamsPerGroup: [4, 4, 3] };
-  if (teamCount === 12) return { groupCount: 3, teamsPerGroup: [4, 4, 4] };
-  return { groupCount: 2, teamsPerGroup: [Math.ceil(teamCount / 2), Math.floor(teamCount / 2)] };
+export { GROUP_NAMES };
+
+/** The group sizes for a team count: the default table (8 to 16 teams), or two near equal groups for anything else. */
+export function getGroupConfig(teamCount: number, sizes?: readonly number[] | null): { groupCount: number; teamsPerGroup: number[] } {
+  const chosen = sizes && sizes.length ? [...sizes] : defaultGroupSizes(teamCount) ?? [Math.ceil(teamCount / 2), Math.floor(teamCount / 2)];
+  return { groupCount: chosen.length, teamsPerGroup: chosen };
 }
 
 function shuffled<T>(items: readonly T[], random: () => number): T[] {
@@ -50,8 +49,8 @@ export function rankTeams(teams: readonly DrawTeam[], random: () => number): { t
   return keyed.map(({ team, avg }) => ({ team, avg }));
 }
 
-export function drawSeededGroups(teams: readonly DrawTeam[], random: () => number = Math.random): GroupDraw {
-  const { groupCount, teamsPerGroup } = getGroupConfig(teams.length);
+export function drawSeededGroups(teams: readonly DrawTeam[], random: () => number = Math.random, sizes?: readonly number[] | null): GroupDraw {
+  const { groupCount, teamsPerGroup } = getGroupConfig(teams.length, sizes);
   const ranked: DrawnTeam[] = rankTeams(teams, random).map(({ team, avg }, i) => ({
     id: team.id,
     name: team.name,

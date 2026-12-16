@@ -459,10 +459,13 @@ describe("7. wording", () => {
 });
 
 describe("8. nothing else moved", () => {
-  it("the Stripe webhook file is byte for byte what main has", async () => {
+  it("the Stripe webhook file is what main has, apart from the over-the-team-limit flag (tournament size work)", async () => {
     const { execFileSync } = await import("node:child_process");
-    const diff = execFileSync("git", ["diff", "--stat", "origin/main", "--", "app/api/stripe/webhook/route.ts"], { encoding: "utf8" });
-    expect(diff.trim()).toBe("");
+    const diff = execFileSync("git", ["diff", "-U0", "origin/main", "--", "app/api/stripe/webhook/route.ts"], { encoding: "utf8" });
+    const changed = diff.split("\n").filter((l) => /^[+-]/.test(l) && !/^(\+\+\+|---)/.test(l));
+    // nothing is removed, and the only lines added are the capacity flag, its comment and its import
+    expect(changed.filter((l) => l.startsWith("-"))).toEqual([]);
+    for (const l of changed) expect(l).toMatch(/flagOverCapacity|team limit|already taken/);
   });
 
   it("the migration is additive, guarded, and says how to undo it", () => {

@@ -10,6 +10,9 @@ import { forgetMatchRecords, loadMatchRatings, loadRatingOptions, rateScoredMatc
 import { ratingOptionsView } from "@/shared/ratedTournament";
 import { loadExactRatings } from "@/lib/ratings/exactRatings";
 import { seedTeams } from "@/lib/tournament/seeding";
+import { effectiveGroupSizes, loadTournamentFormat } from "@/lib/tournament/formatSettings";
+import { MAX_TOURNAMENT_TEAMS, MIN_TOURNAMENT_TEAMS, planFormat, scheduleAllGroups, validateGroupSizes } from "@/lib/tournament/tournamentFormat";
+import { planFirstKnockoutRound, rankGroup, strengthOf, type GroupFinish, type StandingLike } from "@/lib/tournament/knockoutPairing";
 import { drawSeededGroups } from "@/lib/tournament/seededDraw";
 import { recordTournamentActivationChange } from "@/lib/admin/surfaceHealth";
 import { finishTournament, isFinished } from "@/lib/tournament/finishTournament";
@@ -233,8 +236,23 @@ export async function POST(req: Request) {
     const teams = teamsRes.data || [];
     const teamCount = teams.length;
 
-    if (teamCount < 8 || teamCount > 12) {
-      return NextResponse.json({ error: `Need 8-12 paid teams, got ${teamCount}` }, { status: 400 });
+    // 8 teams up to this tournament's maximum (never more than 16). Before the size setting existed this was a fixed 8 to 12.
+    const fmt = await loadTournamentFormat(admin, String(tournament_id));
+    if (!fmt.ok) return NextResponse.json({ error: fmt.error }, { status: 500 });
+    const maxAllowed = Math.min(MAX_TOURNAMENT_TEAMS, fmt.settings.maxTeams);
+    if (teamCount < MIN_TOURNAMENT_TEAMS || teamCount > maxAllowed) {
+      return NextResponse.json(
+        { error: `Need ${MIN_TOURNAMENT_TEAMS}-${maxAllowed} paid teams, got ${teamCount}`, code: "team_count_out_of_range" },
+        { status: 400 },
+      );
+    }
+    const groupSizes = effectiveGroupSizes(fmt.settings, teamCount);
+    const layoutProblem = groupSizes ? validateGroupSizes(groupSizes, teamCount) : `No group layout is set for ${teamCount} teams.`;
+    if (layoutProblem || !groupSizes) {
+      return NextResponse.json(
+        { error: `${layoutProblem ?? "No group layout."} Change the group layout in the tournament settings, or clear it to use the default.`, code: "layout_mismatch" },
+        { status: 409 },
+      );
     }
 
     // Everyone on each team (the captain and accepted roster players), for the seeding below.
@@ -272,6 +290,7 @@ export async function POST(req: Request) {
     const draw = drawSeededGroups(
       teams.map((t) => ({ id: String((t as { id: string }).id), name: String((t as { team_name?: string }).team_name ?? "Team"), avg: avgById.get(String((t as { id: string }).id)) ?? null })),
       Math.random,
+      groupSizes,
     );
     const teamById = new Map(teams.map((t) => [String((t as { id: string }).id), t]));
 
@@ -295,8 +314,6 @@ export async function POST(req: Request) {
     await admin.from("tournament_group_members").delete().eq("tournament_id", tournament_id);
     await admin.from("tournament_groups").delete().eq("tournament_id", tournament_id);
 
-    let matchNumber = 1;
-
     for (let g = 0; g < draw.groups.length; g++) {
       const groupName = draw.groups[g]!.name;
       const groupTeams = draw.groups[g]!.teams.map((d) => teamById.get(d.id)!);
@@ -311,34 +328,53 @@ export async function POST(req: Request) {
       if (groupRes.error) return NextResponse.json({ error: groupRes.error.message }, { status: 500 });
       const groupId = groupRes.data.id;
 
-      // The seed, pot and average each team had at draw time are stored with its place in the group (migration 20261109000000). Before that
-      // migration the columns do not exist, so the same rows are written without them and the draw still works.
+      // The seed, pot and average each team had at draw time are stored with its place in the group (migration 20261109000000), and so is the
+      // draw used as the last tiebreaker (migration 20261206000000). Before those migrations the columns do not exist, so the same rows are
+      // written without them (richest first) and the draw still works.
       const memberRows = groupTeams.map((t) => {
         const d = drawnById.get((t as { id: string }).id)!;
-        return { group_id: groupId, tournament_id, team_id: (t as { id: string }).id, seed: d.seed, pot: d.pot, draw_avg: d.avg };
+        return { group_id: groupId, tournament_id, team_id: (t as { id: string }).id, seed: d.seed, pot: d.pot, draw_avg: d.avg, tiebreak_draw: Math.random() };
       });
-      const ins = await admin.from("tournament_group_members").insert(memberRows);
-      if (ins.error) {
-        if (isMissingColumn(ins.error)) {
-          await admin.from("tournament_group_members").insert(memberRows.map((row) => ({ group_id: row.group_id, tournament_id: row.tournament_id, team_id: row.team_id })));
-        } else {
-          return NextResponse.json({ error: ins.error.message }, { status: 500 });
+      const variants = [
+        memberRows,
+        memberRows.map((row) => ({ group_id: row.group_id, tournament_id: row.tournament_id, team_id: row.team_id, seed: row.seed, pot: row.pot, draw_avg: row.draw_avg })),
+        memberRows.map((row) => ({ group_id: row.group_id, tournament_id: row.tournament_id, team_id: row.team_id })),
+      ];
+      let lastErr: { message: string } | null = null;
+      for (const rows of variants) {
+        const ins = await admin.from("tournament_group_members").insert(rows);
+        if (!ins.error) {
+          lastErr = null;
+          break;
         }
+        lastErr = ins.error;
+        if (!isMissingColumn(ins.error)) break;
       }
-
-      for (let i = 0; i < groupTeams.length; i++) {
-        for (let j = i + 1; j < groupTeams.length; j++) {
-          await admin.from("tournament_matches").insert({
-            tournament_id,
-            stage: "group",
-            group_name: groupName,
-            match_number: matchNumber++,
-            team_a_id: (groupTeams[i] as { id: string }).id,
-            team_b_id: (groupTeams[j] as { id: string }).id,
-          });
-        }
-      }
+      if (lastErr) return NextResponse.json({ error: lastErr.message }, { status: 500 });
     }
+
+    // The group matches, laid out in rounds: no team twice in a round, no more matches at once in a group than it has fields. match_number follows
+    // the playing order (round by round), and round_number is stored too once its column exists (migration 20261206000000).
+    const schedule = scheduleAllGroups(
+      draw.groups.map((gr) => gr.teams.map((d) => d.id)),
+      fmt.settings.fieldsPerGroup,
+      fmt.settings.meetings,
+    );
+    const matchRows = schedule.map((m, i) => ({
+      tournament_id,
+      stage: "group",
+      group_name: draw.groups[m.group]!.name,
+      match_number: i + 1,
+      team_a_id: m.team_a_id,
+      team_b_id: m.team_b_id,
+      round_number: m.round,
+    }));
+    for (const rows of [matchRows, matchRows.map((row) => { const copy: Record<string, unknown> = { ...row }; delete copy.round_number; return copy; })]) {
+      const ins = await admin.from("tournament_matches").insert(rows);
+      if (!ins.error) break;
+      if (!isMissingColumn(ins.error) || rows !== matchRows) return NextResponse.json({ error: ins.error.message }, { status: 500 });
+    }
+    const plan = planFormat(groupSizes, fmt.settings.fieldsPerGroup, fmt.settings.meetings);
 
     const recap = await recalculateOutdoorGroupStandings(admin, tournament_id);
     if (!recap.ok) return NextResponse.json({ error: recap.error }, { status: 500 });
@@ -389,6 +425,7 @@ export async function POST(req: Request) {
     return NextResponse.json({
       ok: true,
       message: `Generated groups for ${teamCount} teams`,
+      format: { group_sizes: groupSizes, group_matches: plan.groupMatches, group_rounds: plan.groupRounds, fields_per_group: fmt.settings.fieldsPerGroup, meetings: fmt.settings.meetings },
       // For the admin screen only: each team's seed and pot at draw time, by group.
       draw: draw.groups.map((gr) => ({ group: gr.name, teams: gr.teams.map((d) => ({ team_id: d.id, team_name: d.name, seed: d.seed, pot: d.pot })) })),
     });
@@ -532,21 +569,16 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Need at least 2 groups before knockout." }, { status: 400 });
     }
 
-    const standings = await admin
-      .from("tournament_group_members")
-      .select("group_id,team_id,points,goal_difference,goals_for")
-      .eq("tournament_id", tournament_id);
-
+    const standings = await admin.from("tournament_group_members").select("*").eq("tournament_id", tournament_id);
     if (standings.error) return NextResponse.json({ error: standings.error.message }, { status: 500 });
+    const groupMatchesRes = await admin
+      .from("tournament_matches")
+      .select("team_a_id,team_b_id,score_a,score_b,completed_at")
+      .eq("tournament_id", tournament_id)
+      .eq("stage", "group");
+    const groupMatches = (groupMatchesRes.error ? [] : groupMatchesRes.data ?? []) as { team_a_id: string | null; team_b_id: string | null; score_a: number | null; score_b: number | null; completed_at: string | null }[];
 
-    type MemberStandingRow = {
-      group_id: string;
-      team_id: string;
-      points: number;
-      goal_difference: number;
-      goals_for: number;
-    };
-
+    type MemberStandingRow = StandingLike & { group_id: string };
     const byGroup = new Map<string, MemberStandingRow[]>();
     for (const row of standings.data || []) {
       const r = row as MemberStandingRow;
@@ -555,39 +587,28 @@ export async function POST(req: Request) {
       byGroup.get(gid)!.push(r);
     }
 
-    type Qual = { groupName: string; winnerId: string; runnerId: string };
-    const qualifiers: Qual[] = [];
-
-    for (const g of groupRows) {
+    // The two qualifiers of each group: points, goal difference, goals scored, head-to-head, then the stored draw.
+    const finishes: GroupFinish[] = [];
+    for (let gi = 0; gi < groupRows.length; gi++) {
+      const g = groupRows[gi]!;
       const gid = String(g.id);
       const gName = String(g.group_name || "");
       const mems = byGroup.get(gid) || [];
-      const sorted = [...mems].sort(
-        (a, b) =>
-          b.points - a.points ||
-          b.goal_difference - a.goal_difference ||
-          b.goals_for - a.goals_for,
-      );
-      if (sorted.length < 2) {
+      if (mems.length < 2) {
         return NextResponse.json(
           { error: `Group ${gName || gid} needs at least 2 teams with standings before knockout.` },
           { status: 400 },
         );
       }
-      qualifiers.push({
-        groupName: gName,
-        winnerId: sorted[0].team_id,
-        runnerId: sorted[1].team_id,
+      const sorted = rankGroup(mems, groupMatches);
+      finishes.push({
+        winner: { team_id: sorted[0]!.team_id, group: gi, strength: strengthOf(sorted[0]!) },
+        runner: { team_id: sorted[1]!.team_id, group: gi, strength: strengthOf(sorted[1]!) },
       });
     }
 
-    const pairs: { team_a_id: string; team_b_id: string }[] = [];
-    const n = qualifiers.length;
-    for (let i = 0; i < n; i++) {
-      const wi = qualifiers[i].winnerId;
-      const rNext = qualifiers[(i + 1) % n].runnerId;
-      pairs.push({ team_a_id: wi, team_b_id: rNext });
-    }
+    const first = planFirstKnockoutRound(finishes);
+    if ("error" in first) return NextResponse.json({ error: first.error }, { status: 400 });
 
     // Only now, with every check passed, are the old knockout matches removed (a rated tournament takes their rating effect back out first).
     {
@@ -596,17 +617,16 @@ export async function POST(req: Request) {
     }
     await admin.from("tournament_matches").delete().eq("tournament_id", tournament_id).in("stage", ["qf", "sf", "final"]);
 
+    // The first round only. Later rounds are derived from the winners (bracketLogic.ts); a bye is a row with no second team.
     let matchNumber = 1000;
-    const stage = pairs.length <= 2 ? "sf" : "qf";
-
-    for (const p of pairs) {
+    for (const row of first.rows) {
       await admin.from("tournament_matches").insert({
         tournament_id,
-        stage,
+        stage: first.stage,
         match_number: matchNumber++,
-        team_a_id: p.team_a_id,
-        team_b_id: p.team_b_id,
-        is_bye: false,
+        team_a_id: row.team_a_id,
+        team_b_id: row.team_b_id,
+        is_bye: row.is_bye,
         winner_id: null,
         completed_at: null,
       });

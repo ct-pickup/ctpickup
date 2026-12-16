@@ -51,6 +51,7 @@ export const TOURNAMENT_ERROR_MESSAGES: Record<string, string> = {
   // payment
   payment_mode_unavailable: "We could not check how this tournament takes payment. Please try again.",
   checkout_already_started: "A payment for this team is already in progress. Finish that one or wait a few minutes.",
+  tournament_full: "This tournament already has all of its teams, so no more team spots can be paid for. Contact staff if you need help.",
   groups_already_drawn: "The groups have already been drawn, so team spots can no longer be paid for.",
   server_error: "Something went wrong on our side. Please try again.",
 };
