@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import type { AllPlayer } from "@/lib/ratings/allPlayers";
 import RatingRow from "./RatingRow";
 import { useRowSaver } from "./useRowSaver";
+import { useVerifier } from "./useVerifier";
+import { ratingWarning } from "@/lib/ratings/ratingWarning";
 
 type Api = (method: "GET" | "POST", url: string, body?: unknown) => Promise<{ status: number; json: Record<string, unknown> | null }>;
 
@@ -71,6 +73,7 @@ export default function AllPlayersPanel({ api }: { api: Api }) {
       if (nxt) inputs.current[nxt.user_id]?.focus();
     },
   });
+  const verifier = useVerifier({ api, onVerified: (id) => setPlayers((list) => list.map((x) => (x.user_id === id ? { ...x, verified: true, star_cap: x.star_cap_if_verified } : x))) });
   const rows = saver.rows;
   const resetRows = saver.reset;
   playersRef.current = players;
@@ -113,6 +116,13 @@ export default function AllPlayersPanel({ api }: { api: Api }) {
             onSave={() => void saver.button(p.user_id)}
             onBlur={() => void saver.blur(p.user_id)}
             onUndo={(prev) => void saver.undo(p.user_id, prev)}
+            verified={p.verified}
+            warning={ratingWarning(p)}
+            verifyState={verifier.states[p.user_id]}
+            verifyNote={verifier.notes[p.user_id]}
+            onVerifyAsk={() => verifier.ask(p.user_id)}
+            onVerifyCancel={() => verifier.cancel(p.user_id)}
+            onVerifyConfirm={() => void verifier.confirm(p.user_id)}
           />
         ))}
       </ul>

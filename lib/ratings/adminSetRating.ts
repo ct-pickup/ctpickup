@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { eligibilityFor, loadEligibility, type Eligibility } from "@/lib/ratings/eligibility";
 import { ADMIN_SET_RATING_ACTION, loadExactRatings } from "@/lib/ratings/exactRatings";
 import { DEFAULT_BANDS, eligibilityCap, formatStars, parseRatingInput, scoreForExact, type StarBand } from "@/lib/ratings/starScale";
 import { profileDisplayName } from "@/lib/tournament/displayNames";
@@ -91,7 +92,7 @@ export async function setPlayerRating(admin: Db, input: { adminId: string; userI
   return { ok: true, changed: true, previous, rating: shown, note };
 }
 
-export type BoardPlayer = { user_id: string; name: string; team_id: string; team_name: string; rating: number | null; rated: boolean; manual: boolean };
+export type BoardPlayer = { user_id: string; name: string; team_id: string; team_name: string; rating: number | null; rated: boolean; manual: boolean } & Eligibility;
 export type BoardTeam = { team_id: string; team_name: string; players: number; rated_players: number; average: number | null };
 export type Board = { players: BoardPlayer[]; teams: BoardTeam[]; rated_count: number; total: number };
 
@@ -125,6 +126,7 @@ export async function loadBoard(admin: Db, tournamentId: string): Promise<Board 
     for (const p of (pr.data ?? []) as Array<{ id: string; first_name: string | null; last_name: string | null }>) names.set(String(p.id), profileDisplayName(p.first_name, p.last_name));
   }
   const ratings = await loadExactRatings(admin, allIds, { includeManual: true });
+  const eligibility = await loadEligibility(admin, allIds, await loadBands(admin));
 
   const players: BoardPlayer[] = [];
   const seen = new Set<string>();
@@ -134,7 +136,7 @@ export async function loadBoard(admin: Db, tournamentId: string): Promise<Board 
       seen.add(uid);
       const r = ratings.get(uid);
       const rated = !!r && (r.manual === true || (r.ratedGames ?? 0) > 0);
-      players.push({ user_id: uid, name: names.get(uid) ?? "Player", team_id: String(t.id), team_name: String(t.team_name ?? "Team"), rating: r ? r.exact : null, rated, manual: r?.manual === true });
+      players.push({ user_id: uid, name: names.get(uid) ?? "Player", team_id: String(t.id), team_name: String(t.team_name ?? "Team"), rating: r ? r.exact : null, rated, manual: r?.manual === true, ...(eligibility.get(uid) ?? eligibilityFor("self", null)) });
     }
   }
   players.sort((a, b) => Number(a.rated) - Number(b.rated) || a.team_name.localeCompare(b.team_name) || a.name.localeCompare(b.name));
