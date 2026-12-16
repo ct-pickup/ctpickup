@@ -6,6 +6,7 @@ import { captainMayManageRosterStatus, PAID_OR_READY_CAPTAIN_STATUSES } from "@/
 import { addUserToTournamentTeamRoom } from "@/lib/chat/tournamentTeamRoom";
 import { profileWithinTournamentDriveTime } from "@/lib/tournament/tournamentDriveProximity";
 import { syncCaptainPlayersPaid } from "@/lib/tournament/syncCaptainPlayersPaid";
+import { joinRequestForApp, joinRequestPersonColumn, personOfJoinRequest } from "@/lib/tournament/joinRequestPerson";
 
 export const runtime = "nodejs";
 
@@ -94,11 +95,12 @@ export async function GET(req: Request) {
       });
     }
 
+    const personCol = await joinRequestPersonColumn(admin);
     const { data: myReq } = await admin
       .from("tournament_join_requests")
       .select("id, captain_id, status, message, created_at")
       .eq("tournament_id", tournamentId)
-      .eq("requester_user_id", userId)
+      .eq(personCol, userId)
       .eq("status", "pending");
 
     return NextResponse.json({ teams, my_pending_requests: myReq ?? [] });
@@ -151,16 +153,19 @@ export async function GET(req: Request) {
     );
   }
 
-  const { data: reqs, error: reqErr } = await admin
+  const personCol = await joinRequestPersonColumn(admin);
+  const { data: rawReqs, error: reqErr } = await admin
     .from("tournament_join_requests")
-    .select("id, requester_user_id, message, status, created_at, responded_at")
+    .select(`id, ${personCol}, message, status, created_at, responded_at`)
     .eq("captain_id", captainId)
     .eq("status", "pending")
     .order("created_at", { ascending: false });
 
   if (reqErr) return NextResponse.json({ error: reqErr.message }, { status: 500 });
+  // Always shaped with requester_user_id for the released app, whichever column the database has.
+  const reqs = ((rawReqs ?? []) as unknown as Record<string, unknown>[]).map((x) => joinRequestForApp(x));
 
-  const reqIds = [...new Set((reqs || []).map((x: { requester_user_id: string }) => x.requester_user_id))];
+  const reqIds = [...new Set(reqs.map((x) => x.requester_user_id).filter(Boolean))];
   let reqProfileMap: typeof profileMap = {};
   if (reqIds.length) {
     const { data: rprofs } = await admin
@@ -430,11 +435,12 @@ export async function POST(req: Request) {
     const capSlots = Math.max(0, expected - 1);
     if (used >= capSlots) return NextResponse.json({ error: "roster_full" }, { status: 409 });
 
+    const personCol = await joinRequestPersonColumn(admin);
     const { data: dup } = await admin
       .from("tournament_join_requests")
       .select("id, status")
       .eq("captain_id", captain_id)
-      .eq("requester_user_id", userId)
+      .eq(personCol, userId)
       .maybeSingle();
     if (dup && String(dup.status) === "pending") {
       return NextResponse.json({ error: "request_already_pending" }, { status: 409 });
@@ -472,7 +478,7 @@ export async function POST(req: Request) {
         .insert({
           tournament_id,
           captain_id,
-          requester_user_id: userId,
+          [personCol]: userId,
           message: message || null,
           status: "pending",
         })
@@ -491,7 +497,7 @@ export async function POST(req: Request) {
       data: { kind: "tournament_join_request", request_id: reqRow.id as string, tournament_id, captain_id },
     });
 
-    return NextResponse.json({ request: reqRow });
+    return NextResponse.json({ request: joinRequestForApp(reqRow) });
   }
 
   if (action === "respond_request") {
@@ -503,6 +509,7 @@ export async function POST(req: Request) {
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
     if (!reqRow) return NextResponse.json({ error: "not_found" }, { status: 404 });
     if (String(reqRow.status) !== "pending") return NextResponse.json({ error: "not_pending" }, { status: 400 });
+    const person = personOfJoinRequest(reqRow as Record<string, unknown>);
 
     const { data: cap, error: cErr } = await admin
       .from("tournament_captains")
@@ -524,7 +531,7 @@ export async function POST(req: Request) {
         .select("*")
         .single();
       if (uErr) return NextResponse.json({ error: uErr.message }, { status: 500 });
-      await sendPushToUsers(admin, [String(reqRow.requester_user_id)], {
+      await sendPushToUsers(admin, [String(person)], {
         title: "Join request update",
         body: `Your request to join ${String(cap.team_name || "the team")} was declined.`,
         data: {
@@ -534,7 +541,7 @@ export async function POST(req: Request) {
           tournament_id: String(reqRow.tournament_id),
         },
       });
-      return NextResponse.json({ request: upd });
+      return NextResponse.json({ request: joinRequestForApp(upd as Record<string, unknown>) });
     }
 
     const { data: rosterList } = await admin.from("tournament_roster").select("status").eq("captain_id", reqRow.captain_id);
@@ -547,7 +554,7 @@ export async function POST(req: Request) {
       .from("tournament_roster")
       .select("id, status")
       .eq("captain_id", reqRow.captain_id)
-      .eq("user_id", reqRow.requester_user_id)
+      .eq("user_id", person)
       .maybeSingle();
 
     let rosterOut;
@@ -566,7 +573,7 @@ export async function POST(req: Request) {
         .insert({
           tournament_id: reqRow.tournament_id,
           captain_id: reqRow.captain_id,
-          user_id: reqRow.requester_user_id,
+          user_id: person,
           status: "accepted",
           invited_at: now,
           responded_at: now,
@@ -589,10 +596,10 @@ export async function POST(req: Request) {
       admin,
       String(reqRow.captain_id),
       String(reqRow.tournament_id),
-      String(reqRow.requester_user_id),
+      String(person),
     );
 
-    await sendPushToUsers(admin, [String(reqRow.requester_user_id)], {
+    await sendPushToUsers(admin, [String(person)], {
       title: "You're on the team",
       body: `You were added to ${String(cap.team_name || "the tournament team")}.`,
       data: {
@@ -605,7 +612,7 @@ export async function POST(req: Request) {
     });
 
     await syncCaptainPlayersPaid(admin, String(reqRow.captain_id));
-    return NextResponse.json({ request: updReq, roster: rosterOut });
+    return NextResponse.json({ request: joinRequestForApp(updReq as Record<string, unknown>), roster: rosterOut });
   }
 
   return NextResponse.json({ error: "unknown_action" }, { status: 400 });

@@ -24,6 +24,8 @@ for f in 20261002150000_star_ratings.sql 20261101000000_rating_v2.sql 2026110100
 psql -q -d "$DB" -c "create table if not exists public.platform_payments (product_entity_id text, metadata jsonb);" >/dev/null
 run "$MIG/20261002200000_pickup_run_delete_guard.sql"
 psql -q -d "$DB" -f "$DIR/05_tournament_stubs.sql" >/dev/null 2>&1
+# the three roster tables as production has them (the repo migration never reshaped them)
+psql -q -d "$DB" -f "$DIR/07_tournament_roster_tables_prod_shape.sql" >/dev/null 2>&1
 psql -q -d "$DB" -c "alter table public.tournament_roster add column if not exists tournament_id uuid, add column if not exists invited_at timestamptz, add column if not exists responded_at timestamptz;" >/dev/null
 run "$MIG/20261104000000_tournament_rated_and_match_runs.sql"
 run "$DIR/20_production_shape.sql"
