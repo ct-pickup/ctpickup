@@ -2,6 +2,7 @@
 
 import { formatStars } from "@/lib/ratings/starScale";
 import type { RowState } from "@/lib/ratings/rowSave";
+import { verifyPrompt, type VerifyState } from "@/lib/ratings/verifyFlow";
 
 /** One player row, the same on the Teams tab and the All players tab: name, stars now, unrated tag, one number box, check mark, error, previous value and Undo. */
 export default function RatingRow(props: {
@@ -14,6 +15,14 @@ export default function RatingRow(props: {
   onChange: (text: string) => void;
   onEnter: () => void;
   onSave: () => void;
+  verified: boolean;
+  /** Yellow note about the rating being above what the player's eligibility allows. */
+  warning: string | null;
+  verifyState: VerifyState | undefined;
+  verifyNote?: string;
+  onVerifyAsk: () => void;
+  onVerifyCancel: () => void;
+  onVerifyConfirm: () => void;
   onBlur: () => void;
   onUndo: (previous: number) => void;
 }) {
@@ -25,6 +34,7 @@ export default function RatingRow(props: {
           <p className="truncate text-small font-semibold text-ink">
             {name}
             {!rated ? <span className="ml-2 rounded-button border border-warning px-2 py-0.5 text-caption font-semibold text-ink">unrated</span> : null}
+            {props.verified ? <span className="ml-2 rounded-button border border-line bg-overlay-subtle px-2 py-0.5 text-caption font-semibold text-ink">Verified</span> : null}
           </p>
           <p className="truncate text-caption text-muted">
             {subtitle ? `${subtitle} · ` : ""}now {rating != null ? formatStars(rating) : "none"}
@@ -61,8 +71,35 @@ export default function RatingRow(props: {
           <span aria-live="polite" className="w-6 text-center text-h3 text-ink">
             {st?.status === "saved" ? "✓" : ""}
           </span>
+          {!props.verified ? (
+            <button
+              type="button"
+              disabled={props.verifyState?.status === "verifying"}
+              onClick={props.onVerifyAsk}
+              aria-label={`Verify ${name}`}
+              className="inline-flex min-h-[48px] min-w-[72px] items-center justify-center rounded-button border border-line bg-overlay-subtle px-4 text-small font-semibold text-ink disabled:opacity-50"
+            >
+              Verify
+            </button>
+          ) : null}
         </div>
       </div>
+      {props.verifyState?.status === "confirming" || props.verifyState?.status === "verifying" ? (
+        <div role="alertdialog" aria-label={`Verify ${name}`} className="mt-2 space-y-2 rounded-card border border-line bg-overlay-subtle p-3">
+          <p className="text-small font-semibold text-ink">{verifyPrompt(name)}</p>
+          <div className="flex gap-2">
+            <button type="button" disabled={props.verifyState.status === "verifying"} onClick={props.onVerifyCancel} className="inline-flex min-h-[48px] flex-1 items-center justify-center rounded-button border border-line bg-card px-4 text-small font-semibold text-ink disabled:opacity-50">
+              Cancel
+            </button>
+            <button type="button" disabled={props.verifyState.status === "verifying"} onClick={props.onVerifyConfirm} className="inline-flex min-h-[48px] flex-1 items-center justify-center rounded-button bg-pitch px-4 text-small font-semibold text-on-pitch disabled:opacity-50">
+              {props.verifyState.status === "verifying" ? "Verifying..." : "Verify"}
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {props.verifyState?.status === "error" ? <p role="alert" className="mt-2 text-small font-semibold text-coral-text">{props.verifyState.message}</p> : null}
+      {props.verifyNote ? <p role="alert" className="mt-2 text-small font-semibold text-coral-text">{props.verifyNote}</p> : null}
+      {props.warning ? <p role="status" className="mt-2 rounded-card border border-warning bg-overlay-subtle p-2 text-small text-ink">{props.warning}</p> : null}
       {st?.status === "error" ? <p role="alert" className="mt-2 text-small font-semibold text-coral-text">{st.message}</p> : null}
       {st?.status === "saved" ? (
         <p className="mt-2 text-small text-muted">

@@ -1,4 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { eligibilityFor, loadEligibility, type Eligibility } from "@/lib/ratings/eligibility";
+import { loadBands } from "@/lib/ratings/adminSetRating";
 import { loadExactRatings, loadManualRatedIds } from "@/lib/ratings/exactRatings";
 import { profileDisplayName } from "@/lib/tournament/displayNames";
 
@@ -14,7 +16,7 @@ const MAX_SCANS = 10;
 const MAX_TOKENS = 4;
 const MAX_TOKEN_LENGTH = 40;
 
-export type AllPlayer = { user_id: string; name: string; rating: number | null; rated: boolean; manual: boolean };
+export type AllPlayer = { user_id: string; name: string; rating: number | null; rated: boolean; manual: boolean } & Eligibility;
 export type AllPlayersPage = { players: AllPlayer[]; next_offset: number | null };
 
 /** Words to look for. Keeps letters, numbers and . _ ' - only, so nothing typed can change the shape of the database filter. */
@@ -36,6 +38,7 @@ export function parseOffset(raw: string | null): number {
 export async function loadAllPlayers(admin: SupabaseClient, input: { q: string; unratedOnly: boolean; approvedOnly: boolean; offset: number }): Promise<AllPlayersPage | { error: string }> {
   const tokens = searchTokens(input.q);
   const manualIds = await loadManualRatedIds(admin);
+  const bands = await loadBands(admin);
   const out: AllPlayer[] = [];
   let scan = input.offset;
   let exhausted = false;
@@ -50,6 +53,7 @@ export async function loadAllPlayers(admin: SupabaseClient, input: { q: string; 
     const rows = (res.data ?? []) as Array<{ id: string; first_name: string | null; last_name: string | null }>;
     if (rows.length < SCAN_CHUNK) exhausted = true;
     const ratings = await loadExactRatings(admin, rows.map((r) => String(r.id)));
+    const eligibility = await loadEligibility(admin, rows.map((r) => String(r.id)), bands);
     for (let j = 0; j < rows.length; j++) {
       const r = rows[j]!;
       const id = String(r.id);
@@ -58,7 +62,7 @@ export async function loadAllPlayers(admin: SupabaseClient, input: { q: string; 
       const rated = !!v && (manual || (v.ratedGames ?? 0) > 0);
       scan += 1;
       if (input.unratedOnly && rated) continue;
-      out.push({ user_id: id, name: profileDisplayName(r.first_name, r.last_name), rating: v ? v.exact : null, rated, manual });
+      out.push({ user_id: id, name: profileDisplayName(r.first_name, r.last_name), rating: v ? v.exact : null, rated, manual, ...(eligibility.get(id) ?? eligibilityFor("self", null, bands)) });
       if (out.length >= ALL_PLAYERS_PAGE) {
         // stop right after the last row we return, so the next page continues from here
         return { players: out, next_offset: j + 1 < rows.length || !exhausted ? scan : null };

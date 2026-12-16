@@ -55,6 +55,9 @@ alter table public.profiles add column if not exists username text, add column i
   add column if not exists full_name text, add column if not exists instagram text, add column if not exists avatar_url text, add column if not exists zip text,
   add column if not exists region text, add column if not exists email text, add column if not exists display_name text;
 
+-- the mirror of player_ratings.verification that the admin tier route and the profile chip use (production has it, with the same enum)
+alter table public.profiles add column if not exists verification_level public.verification_level not null default 'self';
+
 -- push: devices and the player notification switches
 create table if not exists public.user_push_devices (id uuid primary key default gen_random_uuid(), user_id uuid, expo_push_token text unique, installation_context text,
   push_notifications_enabled boolean default true, marketing_push_enabled boolean default false, created_at timestamptz default now());

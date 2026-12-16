@@ -305,11 +305,16 @@ export function defineDay(cfg: Cfg) {
             expect(ok.status, JSON.stringify(ok.json)).toBe(200);
           }
         }
-        // the roster is full: one more invite is refused with a sentence
+        // The roster cap is 10 for every team since PR #43, so a team of 5 to 8 is not full here; the 11th player being refused is tested in
+        // __tests__/sql/rosterCap.sql.test.ts.
         if (t.idx === 0) {
-          const full = await roster(t.captain.id, { action: "invite_player", captain_id: t.id, tournament_id: tid, identifier: spares[0]!.username });
-          expect(full.status).toBe(409);
-          observed.rosterFullMessage = full.json.error;
+          const more = await roster(t.captain.id, { action: "invite_player", captain_id: t.id, tournament_id: tid, identifier: spares[0]!.username });
+          expect(more.status, JSON.stringify(more.json)).toBe(200); // still room under the cap
+          const undo = q<{ id: string }>(`select jsonb_agg(jsonb_build_object('id', id)) from public.tournament_roster where captain_id = '${t.id}' and status = 'invited'`);
+          for (const r of undo) {
+            const rm = await roster(t.captain.id, { action: "remove", roster_id: r.id });
+            expect(rm.status, JSON.stringify(rm.json)).toBe(200);
+          }
         }
       }
       // decline, remove, declined request on team 1

@@ -6,6 +6,8 @@ import { ratedLine, visiblePlayers } from "@/lib/ratings/ratingsPageHelpers";
 import { formatStars } from "@/lib/ratings/starScale";
 import RatingRow from "./RatingRow";
 import { useRowSaver } from "./useRowSaver";
+import { useVerifier } from "./useVerifier";
+import { ratingWarning } from "@/lib/ratings/ratingWarning";
 import AllPlayersPanel from "./AllPlayersPanel";
 import type { Board, BoardPlayer, TournamentChoice } from "@/lib/ratings/adminSetRating";
 
@@ -85,6 +87,7 @@ export default function RatingsClient() {
       if (next) inputs.current[next.user_id]?.focus();
     },
   });
+  const verifier = useVerifier({ api, onVerified: (id) => setBoard((b) => (b ? { ...b, players: b.players.map((x) => (x.user_id === id ? { ...x, verified: true, star_cap: x.star_cap_if_verified } : x)) } : b)) });
   const rows = saver.rows;
   const resetRows = saver.reset;
 
@@ -159,6 +162,13 @@ export default function RatingsClient() {
                 onSave={() => void saver.button(p.user_id)}
                 onBlur={() => void saver.blur(p.user_id)}
                 onUndo={(prev) => void saver.undo(p.user_id, prev)}
+                verified={p.verified}
+                warning={ratingWarning(p)}
+                verifyState={verifier.states[p.user_id]}
+                verifyNote={verifier.notes[p.user_id]}
+                onVerifyAsk={() => verifier.ask(p.user_id)}
+                onVerifyCancel={() => verifier.cancel(p.user_id)}
+                onVerifyConfirm={() => void verifier.confirm(p.user_id)}
               />
             ))}
           </ul>

@@ -3,6 +3,8 @@ import { NextResponse } from "next/server";
 import { requireAdminBearer } from "@/lib/admin/requireAdmin";
 import { getSupabaseAdmin } from "@/lib/server/runtimeClients";
 
+import { ADMIN_SET_VERIFICATION_ACTION } from "@/lib/ratings/eligibility";
+
 const VALID_TIERS = ["bronze", "silver", "gold", "platinum", "diamond"];
 const VALID_VERIF = ["self", "document", "vouched"];
 
@@ -31,6 +33,13 @@ export async function POST(req: Request) {
   if (tier && !VALID_TIERS.includes(tier)) return NextResponse.json({ error: "Invalid tier" }, { status: 400 });
   if (verification && !VALID_VERIF.includes(verification)) return NextResponse.json({ error: "Invalid verification" }, { status: 400 });
 
+  // The value before, for the history line (only needed when verification is being set).
+  let oldVerification: string | null = null;
+  if (verification) {
+    const cur = await admin.from("player_ratings").select("verification").eq("user_id", user_id).maybeSingle();
+    oldVerification = cur.error ? null : ((cur.data as { verification?: string | null } | null)?.verification ?? "self");
+  }
+
   const now = new Date().toISOString();
   const ratingUpdate: Record<string, unknown> = { user_id, updated_at: now };
   if (tier) ratingUpdate.score = TIER_SCORE[tier];
@@ -42,6 +51,20 @@ export async function POST(req: Request) {
   if (verification) {
     const prof = await admin.from("profiles").update({ verification_level: verification }).eq("id", user_id);
     if (prof.error) return writeFailed("profiles update", prof.error);
+  }
+
+  if (verification) {
+    // One history line for every verification change, whoever made it (web Ratings page or mobile Tier management).
+    // The change itself has already happened, so a failed line never turns the answer into an error: the response says so instead.
+    const audit = await admin.from("admin_audit_log").insert({
+      actor_id: guard.userId,
+      action: ADMIN_SET_VERIFICATION_ACTION,
+      detail: { user_id, old_verification: oldVerification, new_verification: verification, at: now },
+    });
+    if (audit.error) {
+      Sentry.captureException(audit.error);
+      return NextResponse.json({ ok: true, audit: false });
+    }
   }
 
   return NextResponse.json({ ok: true });

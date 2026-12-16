@@ -122,7 +122,7 @@ describe.skipIf(!REHEARSAL_ENABLED)("admin Ratings: All players (real Postgres)"
       expect(t).not.toMatch(/"score"|"star_rating"|instagram|ig_handle|@|payment|stripe|zelle|paypal|email|reliability|username|user\d+/i);
     }
     const r = await find("");
-    for (const x of r.json.players) expect(Object.keys(x).sort()).toEqual(["manual", "name", "rated", "rating", "user_id"]);
+    for (const x of r.json.players) expect(Object.keys(x).sort()).toEqual(["manual", "name", "rated", "rating", "star_cap", "star_cap_if_verified", "user_id", "verified"]);
   });
 
   it("a non-admin and a signed-out visitor are refused on the search and the write, and nothing is written", async () => {
