@@ -1,11 +1,18 @@
 import { NextResponse } from "next/server";
+import { tournamentError } from "@/lib/tournament/errorMessages";
 import { lookupPickupPlayerByUsernameOrEmail } from "@/lib/pickup/lookupPlayerByIdentifier";
 import { sendPushToUsers } from "@/lib/push/sendExpoPush";
 import { getSupabaseAdmin, getSupabaseAnon } from "@/lib/server/runtimeClients";
 import { captainMayManageRosterStatus, PAID_OR_READY_CAPTAIN_STATUSES } from "@/lib/tournament/outdoorTournamentConstants";
 import { addUserToTournamentTeamRoom } from "@/lib/chat/tournamentTeamRoom";
-import { profileWithinTournamentDriveTime } from "@/lib/tournament/tournamentDriveProximity";
+import { checkTravelRange, type TravelDecision } from "@/lib/tournament/travelRange";
 import { syncCaptainPlayersPaid } from "@/lib/tournament/syncCaptainPlayersPaid";
+
+function travelRefusal(d: Extract<TravelDecision, { ok: false }>): NextResponse {
+  if (d.code === "tournament_not_found") return tournamentError("tournament_not_found", 404);
+  if (d.code === "lookup_failed") return NextResponse.json({ error: d.detail || "Could not check the travel range. Please try again." }, { status: 500 });
+  return tournamentError("player_outside_tournament_drive_range", 400);
+}
 import { joinRequestForApp, joinRequestPersonColumn, personOfJoinRequest } from "@/lib/tournament/joinRequestPerson";
 
 export const runtime = "nodejs";
@@ -58,10 +65,10 @@ export async function GET(req: Request) {
       .eq("id", tournamentId)
       .maybeSingle();
     if (tErr) return NextResponse.json({ error: tErr.message }, { status: 500 });
-    if (!t) return NextResponse.json({ error: "tournament_not_found" }, { status: 404 });
+    if (!t) return tournamentError("tournament_not_found", 404);
     const svc = t.service_region != null ? String(t.service_region).trim().toUpperCase() : null;
     if (regionQ && svc && svc !== regionQ) {
-      return NextResponse.json({ error: "region_mismatch" }, { status: 403 });
+      return tournamentError("region_mismatch", 403);
     }
 
     const { data: caps, error: cErr } = await admin
@@ -107,7 +114,7 @@ export async function GET(req: Request) {
   }
 
   if (!captainId) {
-    return NextResponse.json({ error: "missing_captain_id" }, { status: 400 });
+    return tournamentError("missing_captain_id", 400);
   }
 
   const { data: cap, error: capErr } = await admin
@@ -117,9 +124,9 @@ export async function GET(req: Request) {
     .maybeSingle();
 
   if (capErr) return NextResponse.json({ error: capErr.message }, { status: 500 });
-  if (!cap) return NextResponse.json({ error: "captain_not_found" }, { status: 404 });
+  if (!cap) return tournamentError("captain_not_found", 404);
   if (String(cap.user_id) !== userId) {
-    return NextResponse.json({ error: "forbidden" }, { status: 403 });
+    return tournamentError("forbidden", 403);
   }
 
   const { data: rosterRows, error: rErr } = await admin
@@ -228,18 +235,18 @@ export async function POST(req: Request) {
   const admin = getSupabaseAdmin();
   const body = await req.json().catch(() => null);
   if (!body || typeof body !== "object") {
-    return NextResponse.json({ error: "invalid_body" }, { status: 400 });
+    return tournamentError("invalid_body", 400);
   }
 
   const action = String((body as { action?: unknown }).action || "").trim();
-  if (!action) return NextResponse.json({ error: "missing_action" }, { status: 400 });
+  if (!action) return tournamentError("missing_action", 400);
 
   if (action === "invite_player") {
     const captain_id = String((body as { captain_id?: unknown }).captain_id || "").trim();
     const tournament_id = String((body as { tournament_id?: unknown }).tournament_id || "").trim();
     const identifier = String((body as { identifier?: unknown }).identifier || "").trim();
     if (!captain_id || !tournament_id || !identifier) {
-      return NextResponse.json({ error: "missing_fields" }, { status: 400 });
+      return tournamentError("missing_fields", 400);
     }
 
     const { data: cap, error: capErr } = await admin
@@ -248,23 +255,15 @@ export async function POST(req: Request) {
       .eq("id", captain_id)
       .maybeSingle();
     if (capErr) return NextResponse.json({ error: capErr.message }, { status: 500 });
-    if (!cap || String(cap.user_id) !== userId) return NextResponse.json({ error: "forbidden" }, { status: 403 });
-    if (String(cap.tournament_id) !== tournament_id) return NextResponse.json({ error: "tournament_mismatch" }, { status: 400 });
+    if (!cap || String(cap.user_id) !== userId) return tournamentError("forbidden", 403);
+    if (String(cap.tournament_id) !== tournament_id) return tournamentError("tournament_mismatch", 400);
     if (!captainMayManageRosterStatus(String(cap.status))) {
-      return NextResponse.json({ error: "captain_not_confirmed" }, { status: 400 });
+      return tournamentError("captain_not_confirmed", 400);
     }
 
     const player = await lookupPickupPlayerByUsernameOrEmail(admin, identifier);
-    if (!player) return NextResponse.json({ error: "player_not_found" }, { status: 404 });
-    if (player.user_id === userId) return NextResponse.json({ error: "cannot_invite_self" }, { status: 400 });
-
-    const { data: tour, error: tourErr } = await admin
-      .from("tournaments")
-      .select("venue,service_region")
-      .eq("id", tournament_id)
-      .maybeSingle();
-    if (tourErr) return NextResponse.json({ error: tourErr.message }, { status: 500 });
-    if (!tour) return NextResponse.json({ error: "tournament_not_found" }, { status: 404 });
+    if (!player) return tournamentError("player_not_found", 404);
+    if (player.user_id === userId) return tournamentError("cannot_invite_self", 400);
 
     const { data: inviteeProf, error: profErr } = await admin
       .from("profiles")
@@ -272,24 +271,17 @@ export async function POST(req: Request) {
       .eq("id", player.user_id)
       .maybeSingle();
     if (profErr) return NextResponse.json({ error: profErr.message }, { status: 500 });
-    if (!inviteeProf) return NextResponse.json({ error: "player_not_found" }, { status: 404 });
+    if (!inviteeProf) return tournamentError("player_not_found", 404);
 
-    const withinDrive = await profileWithinTournamentDriveTime(inviteeProf, {
-      venue: tour.venue ?? null,
-      serviceRegion: tour.service_region ?? null,
-    });
-    if (!withinDrive) {
-      return NextResponse.json(
-        { error: "player_outside_tournament_drive_range" },
-        { status: 400 },
-      );
-    }
+    // The same travel-range rule as a join request (see lib/tournament/travelRange.ts).
+    const travel = await checkTravelRange(admin, { tournamentId: tournament_id, captainId: captain_id, player: inviteeProf });
+    if (!travel.ok) return travelRefusal(travel);
 
     const { data: rosterList } = await admin.from("tournament_roster").select("status").eq("captain_id", captain_id);
     const used = rosterSlotsUsed((rosterList || []) as { status: string }[]);
     const expected = Number(cap.expected_players ?? 0) || 0;
     const capSlots = Math.max(0, expected - 1);
-    if (used >= capSlots) return NextResponse.json({ error: "roster_full" }, { status: 409 });
+    if (used >= capSlots) return tournamentError("roster_full", 409);
 
     const { data: existing } = await admin
       .from("tournament_roster")
@@ -319,7 +311,7 @@ export async function POST(req: Request) {
         await syncCaptainPlayersPaid(admin, captain_id);
         return NextResponse.json({ roster: upd });
       }
-      return NextResponse.json({ error: "already_on_roster" }, { status: 409 });
+      return tournamentError("already_on_roster", 409);
     }
 
     const { data: row, error: insErr } = await admin
@@ -348,13 +340,13 @@ export async function POST(req: Request) {
   if (action === "respond") {
     const roster_id = String((body as { roster_id?: unknown }).roster_id || "").trim();
     const accept = Boolean((body as { accept?: unknown }).accept);
-    if (!roster_id) return NextResponse.json({ error: "missing_roster_id" }, { status: 400 });
+    if (!roster_id) return tournamentError("missing_roster_id", 400);
 
     const { data: row, error } = await admin.from("tournament_roster").select("*").eq("id", roster_id).maybeSingle();
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-    if (!row) return NextResponse.json({ error: "not_found" }, { status: 404 });
-    if (String(row.user_id) !== userId) return NextResponse.json({ error: "forbidden" }, { status: 403 });
-    if (String(row.status) !== "invited") return NextResponse.json({ error: "invalid_status" }, { status: 400 });
+    if (!row) return tournamentError("not_found", 404);
+    if (String(row.user_id) !== userId) return tournamentError("forbidden", 403);
+    if (String(row.status) !== "invited") return tournamentError("invalid_status", 400);
 
     const nextStatus = accept ? "accepted" : "declined";
     const { data: upd, error: uErr } = await admin
@@ -395,15 +387,15 @@ export async function POST(req: Request) {
 
   if (action === "remove") {
     const roster_id = String((body as { roster_id?: unknown }).roster_id || "").trim();
-    if (!roster_id) return NextResponse.json({ error: "missing_roster_id" }, { status: 400 });
+    if (!roster_id) return tournamentError("missing_roster_id", 400);
 
     const { data: row, error } = await admin.from("tournament_roster").select("captain_id").eq("id", roster_id).maybeSingle();
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-    if (!row) return NextResponse.json({ error: "not_found" }, { status: 404 });
+    if (!row) return tournamentError("not_found", 404);
 
     const { data: cap, error: cErr } = await admin.from("tournament_captains").select("user_id").eq("id", row.captain_id).maybeSingle();
     if (cErr) return NextResponse.json({ error: cErr.message }, { status: 500 });
-    if (!cap || String(cap.user_id) !== userId) return NextResponse.json({ error: "forbidden" }, { status: 403 });
+    if (!cap || String(cap.user_id) !== userId) return tournamentError("forbidden", 403);
 
     const { error: dErr } = await admin.from("tournament_roster").delete().eq("id", roster_id);
     if (dErr) return NextResponse.json({ error: dErr.message }, { status: 500 });
@@ -416,7 +408,7 @@ export async function POST(req: Request) {
     const tournament_id = String((body as { tournament_id?: unknown }).tournament_id || "").trim();
     const message =
       typeof (body as { message?: unknown }).message === "string" ? String((body as { message: string }).message).trim().slice(0, 500) : null;
-    if (!captain_id || !tournament_id) return NextResponse.json({ error: "missing_fields" }, { status: 400 });
+    if (!captain_id || !tournament_id) return tournamentError("missing_fields", 400);
 
     const { data: cap, error: capErr } = await admin
       .from("tournament_captains")
@@ -424,16 +416,25 @@ export async function POST(req: Request) {
       .eq("id", captain_id)
       .maybeSingle();
     if (capErr) return NextResponse.json({ error: capErr.message }, { status: 500 });
-    if (!cap || String(cap.tournament_id) !== tournament_id) return NextResponse.json({ error: "invalid_team" }, { status: 400 });
+    if (!cap || String(cap.tournament_id) !== tournament_id) return tournamentError("invalid_team", 400);
     if (!captainMayManageRosterStatus(String(cap.status)))
-      return NextResponse.json({ error: "team_not_confirmed" }, { status: 400 });
-    if (String(cap.user_id) === userId) return NextResponse.json({ error: "cannot_join_own_team" }, { status: 400 });
+      return tournamentError("team_not_confirmed", 400);
+    if (String(cap.user_id) === userId) return tournamentError("cannot_join_own_team", 400);
 
     const { data: rosterList } = await admin.from("tournament_roster").select("status").eq("captain_id", captain_id);
     const used = rosterSlotsUsed((rosterList || []) as { status: string }[]);
     const expected = Number(cap.expected_players ?? 0) || 0;
     const capSlots = Math.max(0, expected - 1);
-    if (used >= capSlots) return NextResponse.json({ error: "roster_full" }, { status: 409 });
+    if (used >= capSlots) return tournamentError("roster_full", 409);
+
+    const { data: requesterProf, error: reqProfErr } = await admin
+      .from("profiles")
+      .select("id,zip_code,nearest_venue,max_drive_minutes")
+      .eq("id", userId)
+      .maybeSingle();
+    if (reqProfErr) return NextResponse.json({ error: reqProfErr.message }, { status: 500 });
+    const travel = await checkTravelRange(admin, { tournamentId: tournament_id, captainId: captain_id, player: requesterProf ?? { id: userId } });
+    if (!travel.ok) return travelRefusal(travel);
 
     const personCol = await joinRequestPersonColumn(admin);
     const { data: dup } = await admin
@@ -443,7 +444,7 @@ export async function POST(req: Request) {
       .eq(personCol, userId)
       .maybeSingle();
     if (dup && String(dup.status) === "pending") {
-      return NextResponse.json({ error: "request_already_pending" }, { status: 409 });
+      return tournamentError("request_already_pending", 409);
     }
 
     const { data: onRoster } = await admin
@@ -453,7 +454,7 @@ export async function POST(req: Request) {
       .eq("user_id", userId)
       .maybeSingle();
     if (onRoster && (onRoster.status === "invited" || onRoster.status === "accepted")) {
-      return NextResponse.json({ error: "already_on_roster" }, { status: 409 });
+      return tournamentError("already_on_roster", 409);
     }
 
     let reqRow: Record<string, unknown> | null = null;
@@ -489,7 +490,7 @@ export async function POST(req: Request) {
     }
 
     if (insErr) return NextResponse.json({ error: insErr.message }, { status: 500 });
-    if (!reqRow) return NextResponse.json({ error: "save_failed" }, { status: 500 });
+    if (!reqRow) return tournamentError("save_failed", 500);
 
     await sendPushToUsers(admin, [String(cap.user_id)], {
       title: "Join request",
@@ -503,12 +504,12 @@ export async function POST(req: Request) {
   if (action === "respond_request") {
     const request_id = String((body as { request_id?: unknown }).request_id || "").trim();
     const approve = Boolean((body as { approve?: unknown }).approve);
-    if (!request_id) return NextResponse.json({ error: "missing_request_id" }, { status: 400 });
+    if (!request_id) return tournamentError("missing_request_id", 400);
 
     const { data: reqRow, error } = await admin.from("tournament_join_requests").select("*").eq("id", request_id).maybeSingle();
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-    if (!reqRow) return NextResponse.json({ error: "not_found" }, { status: 404 });
-    if (String(reqRow.status) !== "pending") return NextResponse.json({ error: "not_pending" }, { status: 400 });
+    if (!reqRow) return tournamentError("not_found", 404);
+    if (String(reqRow.status) !== "pending") return tournamentError("not_pending", 400);
     const person = personOfJoinRequest(reqRow as Record<string, unknown>);
 
     const { data: cap, error: cErr } = await admin
@@ -517,9 +518,9 @@ export async function POST(req: Request) {
       .eq("id", reqRow.captain_id)
       .maybeSingle();
     if (cErr) return NextResponse.json({ error: cErr.message }, { status: 500 });
-    if (!cap || String(cap.user_id) !== userId) return NextResponse.json({ error: "forbidden" }, { status: 403 });
+    if (!cap || String(cap.user_id) !== userId) return tournamentError("forbidden", 403);
     if (!captainMayManageRosterStatus(String(cap.status))) {
-      return NextResponse.json({ error: "forbidden" }, { status: 403 });
+      return tournamentError("forbidden", 403);
     }
 
     const now = new Date().toISOString();
@@ -548,7 +549,7 @@ export async function POST(req: Request) {
     const used = rosterSlotsUsed((rosterList || []) as { status: string }[]);
     const expected = Number(cap.expected_players ?? 0) || 0;
     const capSlots = Math.max(0, expected - 1);
-    if (used >= capSlots) return NextResponse.json({ error: "roster_full" }, { status: 409 });
+    if (used >= capSlots) return tournamentError("roster_full", 409);
 
     const { data: existingR } = await admin
       .from("tournament_roster")
@@ -615,5 +616,5 @@ export async function POST(req: Request) {
     return NextResponse.json({ request: joinRequestForApp(updReq as Record<string, unknown>), roster: rosterOut });
   }
 
-  return NextResponse.json({ error: "unknown_action" }, { status: 400 });
+  return tournamentError("unknown_action", 400);
 }

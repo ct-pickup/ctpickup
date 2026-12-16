@@ -13,6 +13,9 @@ import { tourneySubmissionDisplayName } from "@/lib/tournament/tourneySubmission
 import {
   clearActiveTournament,
   createTournament,
+  saveRangeOverride,
+  saveTournamentTimes,
+  saveTravelRange,
   setActiveTournament,
   updateTourneySubmission,
 } from "./actions";
@@ -24,6 +27,14 @@ function fmtDate(iso?: string) {
   if (!iso) return "";
   try {
     return new Date(iso).toLocaleString();
+  } catch {
+    return "";
+  }
+}
+
+function fmtEt(iso: string) {
+  try {
+    return new Date(iso).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
   } catch {
     return "";
   }
@@ -133,6 +144,10 @@ export default async function AdminTournamentPage({
             {sp.ok === "cleared" && "No tournament is live."}
             {sp.ok === "created" && "Tournament created."}
             {sp.ok === "saved" && "Submission saved."}
+            {sp.ok === "travel-range-saved" && "Travel range saved."}
+            {sp.ok === "exception-saved" && "Exception saved. That player can now be invited to or join that team."}
+            {sp.ok === "exception-removed" && "Exception removed."}
+            {sp.ok === "times-saved" && "Times saved."}
           </div>
         ) : null}
         {sp.e ? (
@@ -244,6 +259,88 @@ export default async function AdminTournamentPage({
                 </tbody>
               </table>
             </div>
+          </div>
+
+          <div className="space-y-4 border-t border-line pt-6">
+            <div>
+              <h3 className="text-small font-semibold text-ink">Travel range and times</h3>
+              <p className="mt-1 text-small text-muted">
+                Who a captain can invite, and who can ask to join a team, depends on how far they live from the venue. The default is 90 minutes of driving.
+                Change it any time, or choose &ldquo;anyone can be invited&rdquo;. Times here are Eastern.
+              </p>
+            </div>
+            {((tournaments || []) as TourneyRow[]).map((t) => {
+              const raw = t.invite_max_drive_minutes;
+              const rangeText =
+                raw == null ? "Default (90 minutes)" : Number(raw) === 0 ? "Anyone can be invited" : `${Number(raw)} minutes`;
+              const startEt = t.start_at ? fmtEt(String(t.start_at)) : "not set";
+              return (
+                <details key={`range-${t.id}`} className="rounded-button border border-line p-3">
+                  <summary className="cursor-pointer text-small font-semibold text-ink">
+                    {t.title} <span className="font-normal text-muted">· {rangeText} · starts {startEt}</span>
+                  </summary>
+                  <div className="mt-3 grid gap-4 sm:grid-cols-2">
+                    <form action={saveTravelRange} className="space-y-2">
+                      <input type="hidden" name="tournament_id" value={t.id} />
+                      <div className="text-small font-semibold text-ink">Travel range</div>
+                      <label className="flex items-center gap-2 text-small text-ink">
+                        <input type="radio" name="mode" value="minutes" defaultChecked={raw != null && Number(raw) > 0} /> Limit to
+                        <input name="minutes" type="number" min={15} max={300} defaultValue={raw != null && Number(raw) > 0 ? Number(raw) : 90} className="w-20 rounded-button border border-line bg-overlay-subtle px-2 py-1 text-small text-ink" /> minutes
+                      </label>
+                      <label className="flex items-center gap-2 text-small text-ink">
+                        <input type="radio" name="mode" value="anyone" defaultChecked={raw != null && Number(raw) === 0} /> Anyone can be invited
+                      </label>
+                      <label className="flex items-center gap-2 text-small text-ink">
+                        <input type="radio" name="mode" value="default" defaultChecked={raw == null} /> Use the default (90 minutes)
+                      </label>
+                      <button type="submit" className="rounded-button bg-pitch px-3 py-1 text-caption font-semibold text-on-pitch">Save range</button>
+                    </form>
+                    <form action={saveTournamentTimes} className="space-y-2">
+                      <input type="hidden" name="tournament_id" value={t.id} />
+                      <div className="text-small font-semibold text-ink">Start time and deadline (Eastern)</div>
+                      <label className="flex flex-col gap-1 text-small text-ink">Start
+                        <input name="start_at" type="datetime-local" className="rounded-button border border-line bg-overlay-subtle px-2 py-1 text-small text-ink" />
+                      </label>
+                      <label className="flex flex-col gap-1 text-small text-ink">Registration deadline
+                        <input name="registration_deadline" type="datetime-local" className="rounded-button border border-line bg-overlay-subtle px-2 py-1 text-small text-ink" />
+                      </label>
+                      <p className="text-caption text-muted">Leave a box empty to keep it as it is. Claims close 24 hours before the start and the reminder goes out before it, both using this time.</p>
+                      <button type="submit" className="rounded-button bg-pitch px-3 py-1 text-caption font-semibold text-on-pitch">Save times</button>
+                    </form>
+                  </div>
+                  {active?.id === t.id && captains.length > 0 ? (
+                    <form action={saveRangeOverride} className="mt-4 space-y-2 border-t border-line pt-3">
+                      <input type="hidden" name="tournament_id" value={t.id} />
+                      <div className="text-small font-semibold text-ink">Allow one player onto one team despite the range</div>
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        <label className="flex flex-col gap-1 text-small text-ink">Team
+                          <select name="captain_id" required className="rounded-button border border-line bg-overlay-subtle px-2 py-1 text-small text-ink">
+                            {captains.map((c) => (
+                              <option key={String(c.id)} value={String(c.id)}>{String(c.team_name || c.captain_name || c.id)}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="flex flex-col gap-1 text-small text-ink">Player (username or email)
+                          <input name="player" required className="rounded-button border border-line bg-overlay-subtle px-2 py-1 text-small text-ink" />
+                        </label>
+                        <label className="flex flex-col gap-1 text-small text-ink sm:col-span-2">Reason (saved in the audit log)
+                          <input name="reason" required minLength={3} maxLength={300} className="rounded-button border border-line bg-overlay-subtle px-2 py-1 text-small text-ink" />
+                        </label>
+                        <label className="flex flex-col gap-1 text-small text-ink">Action
+                          <select name="allow" defaultValue="yes" className="rounded-button border border-line bg-overlay-subtle px-2 py-1 text-small text-ink">
+                            <option value="yes">Allow this player</option>
+                            <option value="no">Take the exception away</option>
+                          </select>
+                        </label>
+                      </div>
+                      <button type="submit" className="rounded-button bg-pitch px-3 py-1 text-caption font-semibold text-on-pitch">Save exception</button>
+                    </form>
+                  ) : (
+                    <p className="mt-3 text-caption text-muted">To allow a single player despite the range, make this tournament live first so its teams are listed.</p>
+                  )}
+                </details>
+              );
+            })}
           </div>
 
           <div className="space-y-3 border-t border-line pt-6">

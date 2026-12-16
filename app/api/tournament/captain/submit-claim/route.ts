@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { tournamentError } from "@/lib/tournament/errorMessages";
 import { fetchAdminUserIds } from "@/lib/push/adminUserIds";
 import { sendPushToUsers } from "@/lib/push/sendExpoPush";
 import { userHasAcceptedCurrentWaiver } from "@/lib/waiver/checkWaiverAccepted";
@@ -46,18 +47,18 @@ export async function POST(req: Request) {
       ? String(body.service_region).trim().toUpperCase()
       : null;
 
-  if (!captainName || captainName.length < 2) return NextResponse.json({ error: "missing_name" }, { status: 400 });
+  if (!captainName || captainName.length < 2) return tournamentError("missing_name", 400);
   if (!captainInstagram || captainInstagram.length < 2)
-    return NextResponse.json({ error: "missing_instagram" }, { status: 400 });
-  if (!teamName || teamName.length < 2) return NextResponse.json({ error: "missing_team_name" }, { status: 400 });
+    return tournamentError("missing_instagram", 400);
+  if (!teamName || teamName.length < 2) return tournamentError("missing_team_name", 400);
   if (!Number.isFinite(expectedPlayers) || expectedPlayers < 5 || expectedPlayers > 25) {
-    return NextResponse.json({ error: "expected_players_invalid" }, { status: 400 });
+    return tournamentError("expected_players_invalid", 400);
   }
 
   const resolvedRegion = await resolveOutdoorHubRegionForUser(admin, u.user.id, bodyRegion);
   const { data: t, error: tSelErr } = await selectActiveOutdoorTournamentForRegion(admin, resolvedRegion);
   if (tSelErr) return NextResponse.json({ error: tSelErr.message }, { status: 500 });
-  if (!t) return NextResponse.json({ error: "no_active_tournament" }, { status: 404 });
+  if (!t) return tournamentError("no_active_tournament", 404);
 
   // A claim that staff approved, or a team that has paid or been confirmed, is never overwritten by submitting again. (A rejected or
   // expired claim, or one still waiting for staff, can be submitted again.)

@@ -12,6 +12,8 @@ import { HUB_REGIONS } from "@/lib/pickup/hubRegions";
 import { normalizeUsZipDigits } from "@/lib/zipRegion";
 import { PAID_OR_READY_CAPTAIN_STATUSES, isPaidOrReadyCaptainStatus } from "@/lib/tournament/outdoorTournamentConstants";
 import { isMissingColumn } from "@/lib/tournament/paymentConfig";
+import { setRangeOverride, setTournamentTimes, setTravelRange } from "@/lib/tournament/adminTournamentSettings";
+import { tournamentTimeToUtcIso } from "@/lib/tournament/tournamentTime";
 import { sendCaptainNotice } from "@/lib/tournament/captainNotices";
 import { markCaptainPaid, undoCaptainPaid } from "@/lib/tournament/manualPayment";
 import { cleanPaymentInstructions, parsePaymentMode } from "@/shared/tournamentPayment";
@@ -200,9 +202,13 @@ export async function POST(req: Request) {
     const maxTeams = Number(body.max_teams);
     const regionRaw = body.service_region != null ? String(body.service_region).trim().toUpperCase() : "";
     const service_region = regionRaw && HUB_REGIONS.has(regionRaw) ? regionRaw : null;
-    const start_at = body.start_at != null ? String(body.start_at).trim() : "";
-    const registration_deadline =
-      body.registration_deadline != null ? String(body.registration_deadline).trim() : "";
+    const startRaw = body.start_at != null ? String(body.start_at).trim() : "";
+    const deadlineRaw = body.registration_deadline != null ? String(body.registration_deadline).trim() : "";
+    // The admin app sends Eastern wall time with no zone; read it as Eastern (see lib/tournament/tournamentTime.ts).
+    const start_at = startRaw ? tournamentTimeToUtcIso(startRaw) ?? "" : "";
+    const registration_deadline = deadlineRaw ? tournamentTimeToUtcIso(deadlineRaw) ?? "" : "";
+    if (startRaw && !start_at) return NextResponse.json({ error: "That start time is not a valid date and time." }, { status: 400 });
+    if (deadlineRaw && !registration_deadline) return NextResponse.json({ error: "That registration deadline is not a valid date and time." }, { status: 400 });
 
     if (!title || title.length < 2) {
       return NextResponse.json({ error: "Title is required (min 2 characters)." }, { status: 400 });
@@ -320,6 +326,26 @@ export async function POST(req: Request) {
     revalidatePath("/admin");
 
     return NextResponse.json({ ok: true });
+  }
+
+  if (action === "set_travel_range" || action === "set_range_override" || action === "set_tournament_times") {
+    const tournamentId = String(body.tournament_id || "").trim();
+    const r =
+      action === "set_travel_range"
+        ? await setTravelRange(admin, { actorId: guard.userId, tournamentId, anyone: body.anyone, minutes: body.minutes, reset: body.reset })
+        : action === "set_range_override"
+          ? await setRangeOverride(admin, {
+              actorId: guard.userId,
+              tournamentId,
+              captainId: String(body.captain_id || "").trim(),
+              userId: String(body.user_id || "").trim(),
+              reason: String(body.reason || ""),
+              allow: body.allow === false ? false : true,
+            })
+          : await setTournamentTimes(admin, { actorId: guard.userId, tournamentId, startAt: body.start_at, registrationDeadline: body.registration_deadline });
+    if (!r.ok) return NextResponse.json({ error: r.error, code: r.code }, { status: r.status });
+    revalidatePath("/admin/tournament");
+    return NextResponse.json({ ok: true, ...r.data });
   }
 
   if (action === "set_payment_options") {

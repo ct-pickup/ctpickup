@@ -1,6 +1,6 @@
 -- Tournament schema drift. READ ONLY. Returns ONLY what is missing; an empty result means no drift.
 -- Generated from the code by scripts/tournament-schema/generate-drift-query.mjs (do not edit by hand; the tests check it is current).
--- Checks 18 tables, 153 columns, 1 table relationships and 3 functions that the server and the app code use.
+-- Checks 18 tables, 155 columns, 1 table relationships and 3 functions that the server and the app code use.
 -- Run it in the Supabase SQL editor. Columns: problem, tbl, col, used_by (a file that uses it).
 with need_tables(tbl, used_by) as (values
   ('chat_room_members', 'lib/chat/tournamentTeamRoom.ts'),
@@ -142,6 +142,7 @@ need_cols(tbl, col, used_by) as (values
   ('tournaments', 'early_termination', 'app/api/admin/tournaments/route.ts'),
   ('tournaments', 'entry_fee_cents', 'app/api/stripe/create-checkout-session/route.ts'),
   ('tournaments', 'id', 'app/admin/content/page.tsx'),
+  ('tournaments', 'invite_max_drive_minutes', 'lib/tournament/adminTournamentSettings.ts'),
   ('tournaments', 'is_active', 'app/admin/content/page.tsx'),
   ('tournaments', 'max_teams', 'app/api/admin/tournaments/route.ts'),
   ('tournaments', 'min_roster_players', 'app/api/admin/tournaments/bracket/route.ts'),
@@ -151,6 +152,7 @@ need_cols(tbl, col, used_by) as (values
   ('tournaments', 'prizes_paid_at', 'app/api/admin/tournaments/route.ts'),
   ('tournaments', 'prizes_paid_by', 'app/api/admin/tournaments/route.ts'),
   ('tournaments', 'rated', 'lib/tournament/ratedTournament.ts'),
+  ('tournaments', 'registration_deadline', 'lib/tournament/adminTournamentSettings.ts'),
   ('tournaments', 'service_region', 'app/admin/tournament/actions.ts'),
   ('tournaments', 'slug', 'app/admin/page.tsx'),
   ('tournaments', 'staff_announcement', 'lib/admin/publish/executePublication.ts'),
