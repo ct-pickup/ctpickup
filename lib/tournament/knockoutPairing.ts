@@ -100,22 +100,35 @@ export function stableDrawValue(teamId: string): number {
  * they played against each other), then the stored draw. The first two are the qualifiers.
  */
 export function rankGroup(members: readonly StandingLike[], matches: readonly GroupMatchLike[]): StandingLike[] {
+  return rankGroupWithNotes(members, matches).order;
+}
+
+/**
+ * The same order as rankGroup, plus the teams whose place was settled only by the stored draw (level on points, goal difference, goals
+ * scored and head-to-head). The public web page uses it to say so in plain words.
+ */
+export function rankGroupWithNotes(members: readonly StandingLike[], matches: readonly GroupMatchLike[]): { order: StandingLike[]; decidedByDraw: Set<string> } {
   const key = (m: StandingLike) => `${m.points}|${m.goal_difference}|${m.goals_for}`;
   const sorted = [...members].sort((a, b) => b.points - a.points || b.goal_difference - a.goal_difference || b.goals_for - a.goals_for);
   const out: StandingLike[] = [];
+  const decidedByDraw = new Set<string>();
   let i = 0;
   while (i < sorted.length) {
     let j = i + 1;
     while (j < sorted.length && key(sorted[j]!) === key(sorted[i]!)) j++;
     const tied = sorted.slice(i, j);
     if (tied.length === 1) out.push(tied[0]!);
-    else out.push(...breakTie(tied, matches));
+    else {
+      const r = breakTie(tied, matches);
+      out.push(...r.order);
+      for (const id of r.byDraw) decidedByDraw.add(id);
+    }
     i = j;
   }
-  return out;
+  return { order: out, decidedByDraw };
 }
 
-function breakTie(tied: StandingLike[], matches: readonly GroupMatchLike[]): StandingLike[] {
+function breakTie(tied: StandingLike[], matches: readonly GroupMatchLike[]): { order: StandingLike[]; byDraw: string[] } {
   const ids = new Set(tied.map((t) => t.team_id));
   const h2h = new Map<string, number>(tied.map((t) => [t.team_id, 0]));
   for (const m of matches) {
@@ -129,7 +142,13 @@ function breakTie(tied: StandingLike[], matches: readonly GroupMatchLike[]): Sta
     }
   }
   const draw = (t: StandingLike) => (t.tiebreak_draw != null && Number.isFinite(Number(t.tiebreak_draw)) ? Number(t.tiebreak_draw) : stableDrawValue(t.team_id));
-  return [...tied].sort((a, b) => h2h.get(b.team_id)! - h2h.get(a.team_id)! || draw(b) - draw(a) || a.team_id.localeCompare(b.team_id));
+  const order = [...tied].sort((a, b) => h2h.get(b.team_id)! - h2h.get(a.team_id)! || draw(b) - draw(a) || a.team_id.localeCompare(b.team_id));
+  // Teams still level on head-to-head after all of that were separated by the draw alone.
+  const byDraw = new Set<string>();
+  for (let k = 0; k < order.length; k++) {
+    for (let l = k + 1; l < order.length; l++) if (h2h.get(order[k]!.team_id) === h2h.get(order[l]!.team_id)) { byDraw.add(order[k]!.team_id); byDraw.add(order[l]!.team_id); }
+  }
+  return { order, byDraw: [...byDraw] };
 }
 
 export function strengthOf(m: StandingLike): Qualifier["strength"] {
