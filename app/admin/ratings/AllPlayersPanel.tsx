@@ -1,9 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { formatStars, parseRatingInput } from "@/lib/ratings/starScale";
 import type { AllPlayer } from "@/lib/ratings/allPlayers";
-import RatingRow, { type RowState } from "./RatingRow";
+import RatingRow from "./RatingRow";
+import { useRowSaver } from "./useRowSaver";
 
 type Api = (method: "GET" | "POST", url: string, body?: unknown) => Promise<{ status: number; json: Record<string, unknown> | null }>;
 
@@ -19,9 +19,8 @@ export default function AllPlayersPanel({ api }: { api: Api }) {
   const [next, setNext] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [rows, setRows] = useState<Record<string, RowState>>({});
   const inputs = useRef<Record<string, HTMLInputElement | null>>({});
-  const busy = useRef<Set<string>>(new Set());
+  const playersRef = useRef<AllPlayer[]>([]);
   const latest = useRef(0);
 
   function query(offset: number) {
@@ -40,7 +39,7 @@ export default function AllPlayersPanel({ api }: { api: Api }) {
         setError(null);
         setPlayers((r.json?.players ?? []) as AllPlayer[]);
         setNext((r.json?.next_offset ?? null) as number | null);
-        setRows({});
+        resetRows();
       });
     }, 300);
     return () => clearTimeout(t);
@@ -59,30 +58,22 @@ export default function AllPlayersPanel({ api }: { api: Api }) {
     setNext((r.json?.next_offset ?? null) as number | null);
   }
 
-  async function save(p: AllPlayer, text: string, focusNext: boolean) {
-    if (busy.current.has(p.user_id)) return;
-    const parsed = parseRatingInput(text);
-    if (!parsed.ok) return setRows((s) => ({ ...s, [p.user_id]: { text, status: "error", message: parsed.message } }));
-    busy.current.add(p.user_id);
-    setRows((s) => ({ ...s, [p.user_id]: { text, status: "saving" } }));
-    // the same route and the same function as the team list: no second way to rate
-    const r = await api("POST", API, { user_id: p.user_id, rating: parsed.value, tournament_id: null });
-    busy.current.delete(p.user_id);
-    if (r.status !== 200 || !r.json?.ok) {
-      const msg = r.status === 0 ? "No connection. Your number is still here. Press Enter again." : String(r.json?.error ?? "That did not save. Try again.");
-      return setRows((s) => ({ ...s, [p.user_id]: { text, status: "error", message: msg } }));
-    }
-    const rating = Number(r.json.rating);
-    const previous = r.json.previous == null ? null : Number(r.json.previous);
-    setRows((s) => ({ ...s, [p.user_id]: { text: formatStars(rating), status: "saved", previous, message: typeof r.json?.note === "string" ? r.json.note : undefined } }));
-    // the row stays on screen until the next search, so the list does not jump under your thumb
-    setPlayers((list) => list.map((x) => (x.user_id === p.user_id ? { ...x, rating, rated: true, manual: true } : x)));
-    if (focusNext) {
-      const idx = players.findIndex((x) => x.user_id === p.user_id);
-      const nxt = players[idx + 1];
+  // the row stays on screen until the next search, so the list does not jump under your thumb
+  const saver = useRowSaver({
+    api,
+    url: API,
+    current: (id) => playersRef.current.find((x) => x.user_id === id)?.rating ?? null,
+    tournamentId: () => null, // the same route and the same function as the team list: no second way to rate
+    onSaved: (id, rating) => setPlayers((list) => list.map((x) => (x.user_id === id ? { ...x, rating, rated: true, manual: true } : x))),
+    focusNext: (id) => {
+      const list = playersRef.current;
+      const nxt = list[list.findIndex((x) => x.user_id === id) + 1];
       if (nxt) inputs.current[nxt.user_id]?.focus();
-    }
-  }
+    },
+  });
+  const rows = saver.rows;
+  const resetRows = saver.reset;
+  playersRef.current = players;
 
   return (
     <section aria-label="All players" className="space-y-4">
@@ -117,9 +108,11 @@ export default function AllPlayersPanel({ api }: { api: Api }) {
             registerInput={(el) => {
               inputs.current[p.user_id] = el;
             }}
-            onChange={(text) => setRows((s) => ({ ...s, [p.user_id]: { text, status: "idle" } }))}
-            onEnter={() => void save(p, rows[p.user_id]?.text ?? "", true)}
-            onUndo={(prev) => void save(p, formatStars(prev), false)}
+            onChange={(text) => saver.edit(p.user_id, text)}
+            onEnter={() => void saver.enter(p.user_id)}
+            onSave={() => void saver.button(p.user_id)}
+            onBlur={() => void saver.blur(p.user_id)}
+            onUndo={(prev) => void saver.undo(p.user_id, prev)}
           />
         ))}
       </ul>
