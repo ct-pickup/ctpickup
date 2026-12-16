@@ -578,6 +578,15 @@ export async function POST(req: Request) {
       .eq("stage", "group");
     const groupMatches = (groupMatchesRes.error ? [] : groupMatchesRes.data ?? []) as { team_a_id: string | null; team_b_id: string | null; score_a: number | null; score_b: number | null; completed_at: string | null }[];
 
+    // The knockout is drawn from the final group tables, so every group match needs a score first.
+    const unscoredGroup = groupMatches.filter((m) => m.team_a_id && m.team_b_id && (m.score_a === null || m.score_b === null || !m.completed_at)).length;
+    if (unscoredGroup > 0) {
+      return NextResponse.json(
+        { error: `Score every group match first. ${unscoredGroup} ${unscoredGroup === 1 ? "match still has" : "matches still have"} no score.`, code: "group_matches_unscored", unscored: unscoredGroup },
+        { status: 400 },
+      );
+    }
+
     type MemberStandingRow = StandingLike & { group_id: string };
     const byGroup = new Map<string, MemberStandingRow[]>();
     for (const row of standings.data || []) {

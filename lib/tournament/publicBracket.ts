@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { loadExactRatings } from "@/lib/ratings/exactRatings";
 import { matchStatus, upcomingSlots, wonOnPenalties, type BracketMatch, type MatchStatus } from "@/lib/tournament/bracketLogic";
+import { publicPersonName } from "@/lib/tournament/displayNames";
 import { PAID_OR_READY_CAPTAIN_STATUSES } from "@/lib/tournament/outdoorTournamentConstants";
 import { seedTeams, type SeededTeam } from "@/lib/tournament/seeding";
 
@@ -297,7 +298,8 @@ export async function loadPublicBracket(
   if (goalsRes.error) return { ok: false, error: goalsRes.error.message };
   const counts = new Map<string, number>();
   for (const g of goalsRes.data ?? []) {
-    const name = typeof g.scorer_name === "string" ? g.scorer_name.trim() : "";
+    // The scorer's name is typed or picked by the admin, often as a full name. Players only ever see "First L.".
+    const name = typeof g.scorer_name === "string" && g.scorer_name.trim() ? publicPersonName(g.scorer_name) : "";
     if (name) counts.set(name, (counts.get(name) ?? 0) + 1);
   }
 

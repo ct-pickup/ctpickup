@@ -137,7 +137,12 @@ function poisonedDb(): FakeDb {
     tournament_group_members: [
       { id: "gm1", tournament_id: T, group_id: "G", team_id: "capA", wins: 1, draws: 0, losses: 0, goals_for: 2, goals_against: 1, goal_difference: 1, points: 3, captain_instagram: SECRETS.instagram, ip: SECRETS.ip },
     ],
-    tournament_match_goals: [{ tournament_id: T, match_id: "g1", scorer_name: "Sam R.", team_id: "capA", minute: 12, created_by_ip: SECRETS.ip }],
+    tournament_match_goals: [
+      { tournament_id: T, match_id: "g1", scorer_name: "Sam R.", team_id: "capA", minute: 12, created_by_ip: SECRETS.ip },
+      // the admin's scorer picker lists full names: players must still only see "First L."
+      { tournament_id: T, match_id: "g1", scorer_name: "Sam Rivera", team_id: "capA", minute: 30 },
+      { tournament_id: T, match_id: "g1", scorer_name: "Ana Longname", team_id: "capB", minute: 40 },
+    ],
   });
 }
 
@@ -160,6 +165,13 @@ describe("the player bracket response never carries private fields", () => {
     const alphas = body.teams.find((t: { id: string }) => t.id === "capA");
     expect(Object.keys(alphas).sort()).toEqual(["id", "roster", "roster_count", "seed", "team_avg", "team_name"]);
     expect(alphas.roster).toEqual(["Lee K.", "Sam R."]);
+  });
+
+  it("top scorers are shown as First L. even when the admin typed or picked a full name, and the same player is counted once", async () => {
+    const body = await (await get()).json();
+    expect(body.top_scorers.map((t: { scorer_name: string }) => t.scorer_name).sort()).toEqual(["Ana L.", "Sam R."]);
+    expect(body.top_scorers.find((t: { scorer_name: string }) => t.scorer_name === "Sam R.").goals).toBe(2);
+    expect(JSON.stringify(body)).not.toMatch(/Rivera|Longname/);
   });
 
   it("teams carry only name, roster names, seed and team average; unpaid captains are not listed", async () => {
