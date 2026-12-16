@@ -41,6 +41,15 @@ describe.skipIf(!SQL_TESTS_ENABLED)("uneven teams in rated tournaments (real Pos
     expect(flipped.j).toMatchObject({ counted: false, reason: "teams_uneven" });
   });
 
+  it("2b. with rosters of up to 10: 10 v 5, 10 v 7, 9 v 8 and 10 v 10 count, with the same caps", () => {
+    for (const sizes of [[10, 5], [10, 7], [9, 8], [10, 10], [7, 10]]) {
+      const w = one(sizes);
+      const { j, r } = result(w);
+      expect(j, JSON.stringify(sizes)).toMatchObject({ counted: true, reason: null, players: sizes[0]! + sizes[1]! });
+      for (const v of r.values()) expect(Math.abs(v.score - 50)).toBeLessThanOrEqual(2); // per game cap 2
+    }
+  });
+
   it("3. an ordinary game keeps the old rule: 5 v 7 counts for nothing, 5 v 6 still counts", () => {
     const wide: Spec = { scores: Array(12).fill(50), teamB: 7 };
     const r = run(wide);
