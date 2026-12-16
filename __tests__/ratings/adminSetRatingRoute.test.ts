@@ -97,6 +97,9 @@ describe("only an admin can use it", () => {
     h.user = "p1";
     expect((await call("GET", "")).status).toBe(403);
     expect((await call("GET", `?tournament_id=${T}`)).status).toBe(403);
+    const search = await call("GET", "?scope=all&q=sam");
+    expect(search.status).toBe(403);
+    expect(JSON.stringify(search.json)).not.toMatch(/Sam|Rivera|players/);
     const r = await set("p2", 4);
     expect(r.status).toBe(403);
     expect(tables().player_ratings).toHaveLength(1);
