@@ -1,7 +1,11 @@
+/* eslint-disable @typescript-eslint/no-explicit-any -- route responses are untyped JSON; the harness reads them loosely on purpose */
 import "./mocks";
 import { writeFileSync, mkdirSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { REHEARSAL_ENABLED, lit, psql, pushes, startStack, stopStack } from "./stack";
+import { buildLogScoreBody, fieldPlan, type AdminMatch } from "@/lib/tournament/scoringUi";
+import { uncountedTournamentRunIds } from "@/lib/tournament/hiddenRuns";
+import { getSupabaseAdmin } from "@/lib/server/runtimeClients";
+import { REHEARSAL_ENABLED, psql, pushes, startStack, stopStack } from "./stack";
 import {
   ADMIN, adminRequests, call, easternIn, leaks, mobileFindings, person, pushesTo, q, rankIndependent, report, resetWorld, rng, scoreFor, seedAdmin, seedPeople, setPhase, steps,
   type Cfg, type GM, type Person,
@@ -15,7 +19,7 @@ import {
 type Team = { idx: number; captain: Person; players: Person[]; id: string; name: string };
 
 export function defineDay(cfg: Cfg) {
-  describe.skipIf(!REHEARSAL_ENABLED)(`dress rehearsal ${cfg.name}`, () => {
+  describe.skipIf(!REHEARSAL_ENABLED)(`dress rehearsal ${cfg.name}`, { timeout: 600000 }, () => {
     const rand = rng(cfg.seed);
     const scoreRand = rng(cfg.seed + 7);
     let adminRoute: any, bracketAdmin: any, claimRoute: any, rosterRoute: any, publicRoute: any, bracketPlayer: any, listRoute: any, mvpRoute: any, payInfoRoute: any;
@@ -32,12 +36,33 @@ export function defineDay(cfg: Cfg) {
 
     const adm = (action: string, body: Record<string, unknown> = {}) => call(adminRoute.POST, "POST", "/api/admin/tournaments", { as: ADMIN, body: { action, ...body }, admin: true });
     const brk = (action: string, body: Record<string, unknown> = {}) => call(bracketAdmin.POST, "POST", "/api/admin/tournaments/bracket", { as: ADMIN, body: { action, tournament_id: tid, ...body }, admin: true });
+    /** The exact request the web scoring page sends on Save (lib/tournament/scoringUi.ts). */
+    const web = (m: { id: string }, a: number, b: number, goals: { team_id: string; scorer_name: string; minute: number; is_own_goal: boolean }[]) =>
+      call(bracketAdmin.POST, "POST", "/api/admin/tournaments/bracket", {
+        as: ADMIN,
+        admin: true,
+        body: buildLogScoreBody(tid, { id: m.id, stage: "group" }, { scoreA: String(a), scoreB: String(b), goals: goals.map((g) => ({ ...g, minute: String(g.minute) })), penaltyWinner: null }, false),
+      });
+    let plannerChecks = 0;
+    async function checkPlanner() {
+      const g = await call(bracketAdmin.GET, "GET", `/api/admin/tournaments/bracket?tournament_id=${tid}`, { as: ADMIN });
+      expect(g.status).toBe(200);
+      const plan = fieldPlan(g.json.matches as AdminMatch[], 4);
+      const onFields = [...plan.live, ...plan.startNow];
+      const teamIds = onFields.flatMap((m) => [m.team_a_id, m.team_b_id]);
+      expect(new Set(teamIds).size, "a team is on two fields").toBe(teamIds.length);
+      expect(onFields.length).toBeLessThanOrEqual(4);
+      plannerChecks++;
+      return plan;
+    }
     const roster = (as: string, body: Record<string, unknown>) => call(rosterRoute.POST, "POST", "/api/tournament/roster", { as, body });
 
     beforeAll(async () => {
       await startStack();
       resetWorld();
       seedAdmin();
+      // the two rating switches are on, so an unrated tournament moving nobody is a real test and a rated one can count
+      psql("update public.app_flags set enabled = true where key in ('rating_v2', 'rating_results');");
       adminRoute = await import("@/app/api/admin/tournaments/route");
       bracketAdmin = await import("@/app/api/admin/tournaments/bracket/route");
       claimRoute = await import("@/app/api/tournament/captain/submit-claim/route");
@@ -123,7 +148,7 @@ export function defineDay(cfg: Cfg) {
     // ================= the day =================
     it("1 admin creates the tournament, start time typed in Eastern (draft: not live)", async () => {
       setPhase("create");
-      const r = await adm("create", { title: `${cfg.name} Cup`, slug: SLUG_FOR(cfg), target_teams: cfg.teams, official_threshold: 8, max_teams: cfg.createMax, start_at: easternIn(30, "10:00"), registration_deadline: easternIn(20, "23:00"), venue: "New Haven SoccerRoof", venue_zip_code: "06511", service_region: "CT", min_roster_players: 5 });
+      const r = await adm("create", { title: `${cfg.name} Cup`, slug: SLUG_FOR(cfg), target_teams: Math.min(cfg.teams, cfg.createMax), official_threshold: 8, max_teams: cfg.createMax, start_at: easternIn(30, "10:00"), registration_deadline: easternIn(20, "23:00"), venue: "New Haven SoccerRoof", venue_zip_code: "06511", service_region: "CT", min_roster_players: 5 });
       expect(r.status, JSON.stringify(r.json)).toBe(200);
       tid = r.json.tournament.id;
       const row = q<{ eastern: string }>(`select jsonb_agg(jsonb_build_object('eastern', to_char(start_at at time zone 'America/New_York', 'HH24:MI'))) from public.tournaments where id = '${tid}'`);
@@ -143,6 +168,10 @@ export function defineDay(cfg: Cfg) {
       }
       const f2 = await adm("set_tournament_format", { tournament_id: tid, group_layout: cfg.layout, group_meetings: cfg.meetings });
       expect(f2.status, JSON.stringify(f2.json)).toBe(200);
+      if (cfg.rated !== undefined) {
+        const ro = await brk("set_rating_options", { rated: cfg.rated });
+        expect(ro.status, JSON.stringify(ro.json)).toBe(200);
+      }
       const prev = await adm("preview_tournament_format", { tournament_id: tid, group_layout: cfg.layout, group_meetings: cfg.meetings, team_count: cfg.teams });
       expect(prev.status).toBe(200);
       observed.preview = prev.json.preview;
@@ -241,6 +270,8 @@ export function defineDay(cfg: Cfg) {
         const f = await adm("set_tournament_format", { tournament_id: tid, max_teams: cfg.teams });
         expect(f.status, JSON.stringify(f.json)).toBe(200);
         const filler = fillers[0] as Person & { capId: string };
+        const ap = await adm("approve_captain_claim", { captain_id: filler.capId });
+        expect(ap.status, JSON.stringify(ap.json)).toBe(200);
         const r = await adm("mark_captain_paid", { tournament_id: tid, captain_id: filler.capId });
         expect(r.status, JSON.stringify(r.json)).toBe(409);
         expect(r.json.code).toBe("tournament_full");
@@ -317,7 +348,7 @@ export function defineDay(cfg: Cfg) {
       expect(third.status, JSON.stringify(third.json)).toBe(200);
       const groups = q<{ group_name: string; n: number }>(`select jsonb_agg(jsonb_build_object('group_name', g.group_name, 'n', (select count(*) from public.tournament_group_members m where m.group_id = g.id)) order by g.group_name) from public.tournament_groups g where g.tournament_id = '${tid}'`);
       expect(groups.map((g) => Number(g.n))).toEqual(cfg.layout.split(",").map(Number));
-      const mc = q<{ n: number }>(`select jsonb_agg(jsonb_build_object('n', count(*))) from public.tournament_matches where tournament_id = '${tid}' and stage = 'group'`);
+      const mc = q<{ n: number }>(`select jsonb_agg(jsonb_build_object('n', n)) from (select count(*) n from public.tournament_matches where tournament_id = '${tid}' and stage = 'group') s`);
       const expected = cfg.layout.split(",").map(Number).reduce((s, n) => s + (n * (n - 1)) / 2, 0) * cfg.meetings;
       expect(Number(mc[0]!.n)).toBe(expected);
       observed.groupMatches = expected;
@@ -348,7 +379,8 @@ export function defineDay(cfg: Cfg) {
       const seeds = br.json.teams.map((t: any) => t.seed).sort((a: number, b: number) => a - b);
       expect(seeds).toEqual(Array.from({ length: cfg.teams }, (_, i) => i + 1));
       for (const t of br.json.teams) {
-        expect(t.team_avg === null || (typeof t.team_avg === "number" && Math.abs(t.team_avg * 100 - Math.round(t.team_avg * 100)) < 1e-6)).toBe(true);
+        expect(typeof t.team_avg, `average of ${t.team_name} after the draw`).toBe("number");
+        expect(Math.abs(t.team_avg * 100 - Math.round(t.team_avg * 100))).toBeLessThan(1e-6);
         expect(t.roster.length).toBe(cfg.rosterSize);
         for (const n of t.roster) expect(n).toMatch(/^\S+ [A-Z]\.$/);
       }
@@ -391,8 +423,18 @@ export function defineDay(cfg: Cfg) {
         return [tm.captain.display, ...tm.players.map((p) => p.display)];
       };
       let wrongId = "";
+      let loopIdx = 0;
       for (const m of groupMatches) {
-        let [sa, sb] = m.group === forcedTieGroup ? ([1, 1] as [number, number]) : scoreFor(scoreRand);
+        if (loopIdx++ % 6 === 0) {
+          const plan = await checkPlanner();
+          // put up to 2 suggested matches on a field, then check again with them live
+          for (const s of plan.startNow.slice(0, 2)) {
+            const st = await brk("start_match", { match_id: s.id });
+            expect(st.status, JSON.stringify(st.json)).toBe(200);
+          }
+          await checkPlanner();
+        }
+        const [sa, sb] = m.group === forcedTieGroup ? ([1, 1] as [number, number]) : scoreFor(scoreRand);
         finalScores.set(m.id, [sa, sb]);
         if (!wrongId && m.group !== forcedTieGroup) wrongId = m.id;
         const goals = (m.n % 3 === 0 || m.group === forcedTieGroup)
@@ -404,7 +446,7 @@ export function defineDay(cfg: Cfg) {
         // the first match is first entered WRONG (to be edited below)
         const [ea, eb] = m.id === wrongId ? [9, 0] : [sa, sb];
         const beforePush = pushes.length;
-        const r = await brk("log_score", { match_id: m.id, score_a: ea, score_b: eb, goals: m.id === wrongId ? [] : goals });
+        const r = await web(m, ea, eb, m.id === wrongId ? [] : goals);
         expect(r.status, JSON.stringify(r.json)).toBe(200);
         if (m.id === wrongId) {
           expect(pushes.slice(beforePush).filter((p) => p.data.kind === "tournament_mvp_vote").length).toBeGreaterThan(0);
@@ -414,13 +456,31 @@ export function defineDay(cfg: Cfg) {
       const [rsa, rsb] = finalScores.get(wrongId)!;
       const standingsBefore = q<{ team_id: string; points: number }>(`select jsonb_agg(jsonb_build_object('team_id', team_id, 'points', points)) from public.tournament_group_members where tournament_id = '${tid}'`);
       const pBefore = pushes.length;
-      const fix = await brk("log_score", { match_id: wrongId, score_a: rsa, score_b: rsb, goals: [] });
+      const fix = await web(groupMatches.find((x) => x.id === wrongId)!, rsa, rsb, []);
       expect(fix.status, JSON.stringify(fix.json)).toBe(200);
       expect(pushes.slice(pBefore).filter((p) => p.data.kind === "tournament_mvp_vote").length).toBe(0);
       const fixedRow = q<{ score_a: number; score_b: number }>(`select jsonb_agg(jsonb_build_object('score_a', score_a, 'score_b', score_b)) from public.tournament_matches where id = '${wrongId}'`)[0]!;
       expect([fixedRow.score_a, fixedRow.score_b]).toEqual([rsa, rsb]);
       expect(standingsBefore.length).toBe(cfg.teams);
       observed.scoredMatches = groupMatches.length;
+      observed.plannerChecks = plannerChecks;
+      expect(plannerChecks).toBeGreaterThan(0);
+      // ratings: the caps hold, and an unrated tournament moves nobody
+      const post = q<{ id: string; score: number }>(`select jsonb_agg(jsonb_build_object('id', user_id, 'score', score)) from public.player_ratings`);
+      const before = new Map(pre.map((x) => [x.id, Number(x.score)]));
+      let maxMove = 0, moved = 0;
+      for (const x of post) { const d = Math.abs(Number(x.score) - (before.get(x.id) ?? Number(x.score))); maxMove = Math.max(maxMove, d); if (d > 0) moved++; }
+      observed.ratingMaxMove = maxMove;
+      observed.ratingPlayersMoved = moved;
+      if (cfg.rated) { expect(maxMove).toBeLessThanOrEqual(3 + 1e-6); expect(moved).toBeGreaterThan(0); } else expect(moved).toBe(0);
+      // tournament matches stay out of ordinary games
+      const runs = q<{ run_id: string }>(`select jsonb_agg(jsonb_build_object('run_id', run_id)) from public.tournament_match_runs`);
+      observed.hiddenRuns = runs.length;
+      if (runs.length) {
+        const hidden = await uncountedTournamentRunIds(getSupabaseAdmin(), runs.map((r) => r.run_id));
+        expect(hidden.size).toBe(runs.length);
+      }
+      if (cfg.rated) expect(runs.length).toBeGreaterThan(0); else expect(runs.length).toBe(0);
       observed.adminRequestsScoring = adminRequests["scoring groups"];
     });
 
@@ -532,7 +592,7 @@ export function defineDay(cfg: Cfg) {
       const pick2 = detail.json.eligible_players[1] as string;
       const v2 = await call(mvpRoute.POST, "POST", "/api/tournament/mvp-vote", { as: voter.id, body: { match_id: m.id, voted_for_name: pick2 } });
       expect(v2.status).toBe(200);
-      const votes = q<{ n: number }>(`select jsonb_agg(jsonb_build_object('n', count(*))) from public.tournament_mvp_votes where match_id = '${m.id}'`);
+      const votes = q<{ n: number }>(`select jsonb_agg(jsonb_build_object('n', n)) from (select count(*) n from public.tournament_mvp_votes where match_id = '${m.id}') s`);
       expect(Number(votes[0]!.n)).toBe(1);
       const bad = await call(mvpRoute.POST, "POST", "/api/tournament/mvp-vote", { as: outsider.id, body: { match_id: m.id, voted_for_name: pick } });
       expect(bad.status).toBe(403);

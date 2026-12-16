@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any -- route responses are untyped JSON; the harness reads them loosely on purpose */
 import { performance } from "node:perf_hooks";
 import { lit, psql, pushes, requestLog, token, uid, type Push } from "./stack";
 
@@ -50,6 +51,7 @@ export const q = <T = Record<string, unknown>>(sql: string): T[] => {
 export function resetWorld(): void {
   psql(`
     truncate public.tournaments, public.chat_rooms, public.user_push_devices, public.user_waiver_acceptance, public.admin_audit_log, public.tournament_match_runs, public.tournament_match_rating, public.tournament_rating_days restart identity cascade;
+    truncate public.pickup_runs, public.tier_sessions, public.rating_events, public.rating_result_adjustments, public.session_attendance cascade;
     delete from public.profiles; delete from auth.users;
     delete from public.player_ratings;
   `);
@@ -64,6 +66,10 @@ export function seedPeople(people: Person[]): void {
       on conflict (id) do update set approved = true, first_name = excluded.first_name, last_name = excluded.last_name, username = excluded.username, instagram = excluded.instagram, nearest_venue = excluded.nearest_venue, zip_code = excluded.zip_code, max_drive_minutes = excluded.max_drive_minutes;
     insert into public.player_ratings (user_id, score, sessions, reliability) values ${rows((p) => `('${p.id}', ${p.score}, 12, 90)`)}
       on conflict (user_id) do update set score = excluded.score, sessions = 12, reliability = 90;
+    -- one earlier rated game each, so every player has a settled-enough exact rating, like real members (a player with no rated game counts as unrated)
+    insert into public.tier_sessions (id, organizer_id, venue, starts_at, capacity) values ('00000000-0000-4000-8000-0000000000aa', '${ADMIN}', 'Earlier game', now() - interval '30 days', 20) on conflict (id) do nothing;
+    insert into public.rating_events (session_id, user_id, votes_received, votes_expected, peer_weight, k_factor, delta, score_before, score_after) values
+      ${rows((p) => `('00000000-0000-4000-8000-0000000000aa', '${p.id}', 3, 3, 1, 1, 0, ${p.score}, ${p.score})`)};
     insert into public.user_waiver_acceptance (user_id, version) values ${rows((p) => `('${p.id}', 'v1.6')`)};
     insert into public.user_push_devices (user_id, expo_push_token, installation_context, push_notifications_enabled) values
       ${rows((p) => `('${p.id}', 'ExponentPushToken[u${p.id.replace(/-/g, "")}]', 'standalone', true)`)};
