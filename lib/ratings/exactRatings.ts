@@ -29,12 +29,17 @@ export async function loadExactRatings(admin: SupabaseClient, ids: readonly stri
   }
   if (opts.includeManual && out.size) {
     // Players an admin rated by hand have no rated game yet, but their number is real: the draw and the team averages use it.
-    const { data, error } = await admin.from("admin_audit_log").select("detail").eq("action", ADMIN_SET_RATING_ACTION).limit(20000);
-    if (!error) {
-      const manual = new Set<string>();
-      for (const r of (data ?? []) as Array<{ detail: { user_id?: unknown } | null }>) if (typeof r.detail?.user_id === "string") manual.add(r.detail.user_id);
-      for (const [uid, v] of out) if (manual.has(uid)) out.set(uid, { ...v, manual: true });
-    }
+    const manual = await loadManualRatedIds(admin);
+    if (manual) for (const [uid, v] of out) if (manual.has(uid)) out.set(uid, { ...v, manual: true });
   }
   return out;
+}
+
+/** Players an admin has rated by hand (from the audit lines). Null when the table cannot be read. */
+export async function loadManualRatedIds(admin: SupabaseClient): Promise<Set<string> | null> {
+  const { data, error } = await admin.from("admin_audit_log").select("detail").eq("action", ADMIN_SET_RATING_ACTION).limit(20000);
+  if (error) return null;
+  const manual = new Set<string>();
+  for (const r of (data ?? []) as Array<{ detail: { user_id?: unknown } | null }>) if (typeof r.detail?.user_id === "string") manual.add(r.detail.user_id);
+  return manual;
 }

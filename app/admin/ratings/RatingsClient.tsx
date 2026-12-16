@@ -4,9 +4,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSupabaseBrowser } from "@/lib/supabase/useSupabaseBrowser";
 import { formatStars, parseRatingInput } from "@/lib/ratings/starScale";
 import { ratedLine, visiblePlayers } from "@/lib/ratings/ratingsPageHelpers";
+import RatingRow, { type RowState } from "./RatingRow";
+import AllPlayersPanel from "./AllPlayersPanel";
 import type { Board, BoardPlayer, TournamentChoice } from "@/lib/ratings/adminSetRating";
 
-type RowState = { text: string; status: "idle" | "saving" | "saved" | "error"; message?: string; previous?: number | null };
 
 const API = "/api/admin/ratings";
 const btn = "inline-flex min-h-[48px] items-center justify-center rounded-button px-4 py-3 text-small font-semibold disabled:opacity-50";
@@ -19,6 +20,7 @@ export default function RatingsClient() {
   const [tid, setTid] = useState("");
   const [board, setBoard] = useState<Board | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [tab, setTab] = useState<"teams" | "all">("teams");
   const [search, setSearch] = useState("");
   const [unratedOnly, setUnratedOnly] = useState(false);
   const [rows, setRows] = useState<Record<string, RowState>>({});
@@ -100,7 +102,17 @@ export default function RatingsClient() {
       {!isReady || (!token && !error) ? <p className="text-small text-muted">Loading…</p> : null}
       {error ? <p role="alert" className="rounded-card border border-warning bg-card p-3 text-small text-ink">{error}</p> : null}
 
-      <label className="block text-small font-semibold text-ink">
+      <div role="tablist" aria-label="Who to rate" className="flex gap-2">
+        {([["teams", "Tournament teams"], ["all", "All players"]] as const).map(([k, label]) => (
+          <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)} className={`${btn} flex-1 ${tab === k ? "bg-pitch text-on-pitch" : "border border-line bg-overlay-subtle text-ink"}`}>
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {tab === "all" && token ? <AllPlayersPanel api={api} /> : null}
+
+      <label className={`block text-small font-semibold text-ink ${tab === "all" ? "hidden" : ""}`}>
         Tournament
         <select className="mt-1 block min-h-[48px] w-full rounded-button border border-line bg-card px-3 text-ink" value={tid} onChange={(e) => setTid(e.target.value)}>
           {tournaments.map((t) => (
@@ -113,7 +125,7 @@ export default function RatingsClient() {
         </select>
       </label>
 
-      {board ? (
+      {board && tab === "teams" ? (
         <>
           <p className="font-serif text-h3 font-bold text-ink" aria-live="polite">
             {ratedLine(board.players)}
@@ -135,59 +147,22 @@ export default function RatingsClient() {
 
           {board.players.length === 0 ? <p className="text-small text-muted">No players on approved or paid teams yet.</p> : null}
           <ul className="space-y-2">
-            {list.map((p) => {
-              const st = rows[p.user_id];
-              return (
-                <li key={p.user_id} className="rounded-card border border-line bg-card p-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="truncate text-small font-semibold text-ink">
-                        {p.name}
-                        {!p.rated ? <span className="ml-2 rounded-button border border-warning px-2 py-0.5 text-caption font-semibold text-ink">unrated</span> : null}
-                      </p>
-                      <p className="truncate text-caption text-muted">
-                        {p.team_name} · now {p.rating != null ? formatStars(p.rating) : "none"}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <input
-                        ref={(el) => {
-                          inputs.current[p.user_id] = el;
-                        }}
-                        type="text"
-                        inputMode="decimal"
-                        enterKeyHint="next"
-                        aria-label={`Rating for ${p.name}`}
-                        placeholder="3.5"
-                        value={st?.text ?? ""}
-                        onChange={(e) => setRows((s) => ({ ...s, [p.user_id]: { text: e.target.value, status: "idle" } }))}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            void save(p, st?.text ?? "", true);
-                          }
-                        }}
-                        className="min-h-[48px] w-24 rounded-button border border-line bg-card px-3 text-center font-serif text-h3 font-bold text-ink"
-                      />
-                      <span aria-live="polite" className="w-6 text-center text-h3 text-ink">
-                        {st?.status === "saving" ? "…" : st?.status === "saved" ? "✓" : ""}
-                      </span>
-                    </div>
-                  </div>
-                  {st?.status === "error" ? <p role="alert" className="mt-2 text-small text-ink">{st.message}</p> : null}
-                  {st?.status === "saved" ? (
-                    <p className="mt-2 text-small text-muted">
-                      Saved{st.previous != null ? `. Before: ${formatStars(st.previous)}.` : "."} {st.message ?? ""}
-                      {st.previous != null ? (
-                        <button className="ml-2 min-h-[44px] font-semibold text-ink underline" onClick={() => void save(p, formatStars(st.previous!), false)}>
-                          Undo
-                        </button>
-                      ) : null}
-                    </p>
-                  ) : null}
-                </li>
-              );
-            })}
+            {list.map((p) => (
+              <RatingRow
+                key={p.user_id}
+                name={p.name}
+                subtitle={p.team_name}
+                rating={p.rating}
+                rated={p.rated}
+                state={rows[p.user_id]}
+                registerInput={(el) => {
+                  inputs.current[p.user_id] = el;
+                }}
+                onChange={(text) => setRows((s) => ({ ...s, [p.user_id]: { text, status: "idle" } }))}
+                onEnter={() => void save(p, rows[p.user_id]?.text ?? "", true)}
+                onUndo={(prev) => void save(p, formatStars(prev), false)}
+              />
+            ))}
           </ul>
 
           <section aria-label="Team averages" className="space-y-2 rounded-card border border-line bg-overlay-subtle p-3">
