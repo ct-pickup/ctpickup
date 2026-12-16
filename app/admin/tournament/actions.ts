@@ -7,6 +7,9 @@ import { enqueueRevalidateAndRun } from "@/lib/admin/sync/enqueueRevalidate";
 import { getAuthUserSafe, supabaseServer } from "@/lib/supabase/server";
 import { supabaseService } from "@/lib/supabase/service";
 import { deactivateActiveTournamentsInRegionBucket } from "@/lib/tournament/deactivateActiveByRegionBucket";
+import { lookupPickupPlayerByUsernameOrEmail } from "@/lib/pickup/lookupPlayerByIdentifier";
+import { setRangeOverride, setTournamentTimes, setTravelRange } from "@/lib/tournament/adminTournamentSettings";
+import { tournamentTimeToUtcIso } from "@/lib/tournament/tournamentTime";
 
 async function assertAdmin(): Promise<string> {
   const supabase = await supabaseServer();
@@ -114,7 +117,9 @@ export async function createTournament(formData: FormData) {
   const service_region = regionRaw && HUB.has(regionRaw) ? regionRaw : null;
 
   const venue = String(formData.get("venue") || "").trim() || null;
-  const start_at = String(formData.get("start_at") || "").trim() || null;
+  const startRaw = String(formData.get("start_at") || "").trim();
+  const start_at = startRaw ? tournamentTimeToUtcIso(startRaw) : null; // Eastern wall time -> UTC (see lib/tournament/tournamentTime.ts)
+  if (startRaw && !start_at) redirect("/admin/tournament?e=" + encodeURIComponent("That start time is not a valid date and time."));
   const format_summary = String(formData.get("format_summary") || "").trim() || null;
   const min_roster_players = Number(formData.get("min_roster_players"));
 
@@ -167,4 +172,60 @@ export async function updateTourneySubmission(formData: FormData) {
   if (error) redirect(`/admin/tournament?e=${encodeURIComponent(error.message)}`);
   revalidatePath("/admin/tournament");
   redirect("/admin/tournament?ok=saved");
+}
+
+function back(kind: "ok" | "e", text: string): never {
+  redirect(`/admin/tournament?${kind}=${encodeURIComponent(text)}`);
+}
+
+/** Set a tournament's travel range for roster invites and join requests: minutes, "anyone can be invited", or the default. */
+export async function saveTravelRange(formData: FormData) {
+  const actorId = await assertAdmin();
+  const mode = String(formData.get("mode") || "");
+  const r = await setTravelRange(supabaseService(), {
+    actorId,
+    tournamentId: String(formData.get("tournament_id") || "").trim(),
+    anyone: mode === "anyone",
+    reset: mode === "default",
+    minutes: formData.get("minutes"),
+  });
+  if (!r.ok) back("e", r.error);
+  revalidatePath("/admin/tournament");
+  back("ok", "travel-range-saved");
+}
+
+/** Let one named player onto one named team despite the travel range (or take that exception away). The reason is saved in the audit log. */
+export async function saveRangeOverride(formData: FormData) {
+  const actorId = await assertAdmin();
+  const svc = supabaseService();
+  const identifier = String(formData.get("player") || "").trim();
+  if (!identifier) back("e", "Enter the player's username or email.");
+  const player = await lookupPickupPlayerByUsernameOrEmail(svc, identifier);
+  if (!player) back("e", "We could not find a player with that username or email.");
+  const r = await setRangeOverride(svc, {
+    actorId,
+    tournamentId: String(formData.get("tournament_id") || "").trim(),
+    captainId: String(formData.get("captain_id") || "").trim(),
+    userId: player.user_id,
+    reason: String(formData.get("reason") || ""),
+    allow: String(formData.get("allow") || "yes") !== "no",
+  });
+  if (!r.ok) back("e", r.error);
+  revalidatePath("/admin/tournament");
+  back("ok", r.data.allow ? "exception-saved" : "exception-removed");
+}
+
+/** Correct a tournament's start time or registration deadline. Enter Eastern time; it is stored as the right instant. */
+export async function saveTournamentTimes(formData: FormData) {
+  const actorId = await assertAdmin();
+  const r = await setTournamentTimes(supabaseService(), {
+    actorId,
+    tournamentId: String(formData.get("tournament_id") || "").trim(),
+    startAt: formData.get("start_at"),
+    registrationDeadline: formData.get("registration_deadline"),
+  });
+  if (!r.ok) back("e", r.error);
+  revalidatePath("/admin/tournament");
+  await enqueueRevalidateAndRun(supabaseService(), ["/tournament", "/status/tournament"]);
+  back("ok", "times-saved");
 }

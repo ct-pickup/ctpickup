@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { tournamentError } from "@/lib/tournament/errorMessages";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { requestSiteUrlFromRequest } from "@/lib/requestSiteUrl";
 import { userHasAcceptedCurrentWaiver } from "@/lib/waiver/checkWaiverAccepted";
@@ -87,7 +88,7 @@ export async function POST(req: Request) {
     // A tournament whose payments are handled outside the app never starts a checkout, whatever the captain's app shows. Checked first,
     // before the captain's row is touched. A tournament that cannot be read is refused too: never start a charge we cannot vouch for.
     const payCfg = await loadPaymentConfig(admin, String(t.id));
-    if (!payCfg.ok) return NextResponse.json({ error: "payment_mode_unavailable" }, { status: 503 });
+    if (!payCfg.ok) return tournamentError("payment_mode_unavailable", 503);
     if (payCfg.mode === "manual") {
       return NextResponse.json({ error: PAYMENTS_OUTSIDE_APP_ERROR, message: PAYMENTS_OUTSIDE_APP_MESSAGE }, { status: 409 });
     }
@@ -96,7 +97,7 @@ export async function POST(req: Request) {
 
     const cap = await expireIfOverdue(captain, admin);
     if (cap.status === "released_expired") {
-      return NextResponse.json({ error: "claim_expired_reclaim" }, { status: 409 });
+      return tournamentError("claim_expired_reclaim", 409);
     }
 
     // A team that has already paid (or been confirmed) never starts a second checkout, and is never moved back to payment_pending.
@@ -218,6 +219,6 @@ export async function POST(req: Request) {
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
     console.error("stripe_create_checkout_session_error:", msg);
-    return NextResponse.json({ error: "server_error" }, { status: 500 });
+    return tournamentError("server_error", 500);
   }
 }

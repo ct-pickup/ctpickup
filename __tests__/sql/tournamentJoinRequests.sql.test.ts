@@ -21,7 +21,12 @@ vi.mock("@/lib/pickup/lookupPlayerByIdentifier", () => ({
     return hit ? { user_id: hit, full_name: null, username: identifier } : null;
   },
 }));
-vi.mock("@/lib/tournament/tournamentDriveProximity", () => ({ profileWithinTournamentDriveTime: async () => true }));
+// The travel range check (lib/tournament/travelRange.ts) asks the map service for drive times; here it never answers, so the region rule decides
+// and a tournament with no venue lets everyone through. Its own rules are tested in __tests__/tournament/inviteDriveRange.test.ts.
+vi.mock("@/lib/venueDistance", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/venueDistance")>("@/lib/venueDistance");
+  return { ...actual, googleDriveMinutesFromZipsToDestination: async () => new Map<string, number>() };
+});
 vi.mock("@/lib/server/runtimeClients", async () => {
   const { pgClient: client } = await import("./pgClient");
   return {
@@ -106,7 +111,7 @@ function flows(label: string) {
       await post(P1, { action: "request_join", captain_id: CAP, tournament_id: T });
       const again = await post(P1, { action: "request_join", captain_id: CAP, tournament_id: T });
       expect(again.status).toBe(409);
-      expect(again.json.error).toBe("request_already_pending");
+      expect(again.json.code).toBe("request_already_pending");
       expect(requests()).toHaveLength(1);
       const cat = await get(P1, `join_catalog=1&tournament_id=${T}`);
       expect(cat.status).toBe(200);
@@ -159,13 +164,13 @@ function flows(label: string) {
       q(`insert into public.tournament_roster (tournament_id, captain_id, user_id, status) values ('${T}', '${CAP}', '${P2}', 'accepted'), ('${T}', '${CAP}', '${P3}', 'accepted'), ('${T}', '${CAP}', '${uuid(4399)}', 'accepted')`);
       const full = await post(CAPTAIN, { action: "respond_request", request_id: req.id, approve: true });
       expect(full.status).toBe(409);
-      expect(full.json.error).toBe("roster_full");
+      expect(full.json.code).toBe("roster_full");
     });
 
     it("a captain cannot ask to join their own team, and a player already on the roster cannot ask", async () => {
-      expect((await post(CAPTAIN, { action: "request_join", captain_id: CAP, tournament_id: T })).json.error).toBe("cannot_join_own_team");
+      expect((await post(CAPTAIN, { action: "request_join", captain_id: CAP, tournament_id: T })).json.code).toBe("cannot_join_own_team");
       q(`insert into public.tournament_roster (tournament_id, captain_id, user_id, status) values ('${T}', '${CAP}', '${P1}', 'accepted')`);
-      expect((await post(P1, { action: "request_join", captain_id: CAP, tournament_id: T })).json.error).toBe("already_on_roster");
+      expect((await post(P1, { action: "request_join", captain_id: CAP, tournament_id: T })).json.code).toBe("already_on_roster");
     });
 
     it("invite: the captain invites a player by username; the roster row is 'invited' with production's own columns; the player is told", async () => {
@@ -174,8 +179,8 @@ function flows(label: string) {
       expect(roster()[0]).toMatchObject({ user_id: P2, status: "invited", captain_id: CAP, tournament_id: T });
       expect(typeof roster()[0]!.invited_at).toBe("string");
       expect(h.pushes.map((p) => [p.ids, (p.msg.data as Record<string, unknown>).kind])).toEqual([[[P2], "tournament_roster_invite"]]);
-      expect((await post(CAPTAIN, { action: "invite_player", captain_id: CAP, tournament_id: T, identifier: "quinn2" })).json.error).toBe("already_on_roster");
-      expect((await post(CAPTAIN, { action: "invite_player", captain_id: CAP, tournament_id: T, identifier: "nobody" })).json.error).toBe("player_not_found");
+      expect((await post(CAPTAIN, { action: "invite_player", captain_id: CAP, tournament_id: T, identifier: "quinn2" })).json.code).toBe("already_on_roster");
+      expect((await post(CAPTAIN, { action: "invite_player", captain_id: CAP, tournament_id: T, identifier: "nobody" })).json.code).toBe("player_not_found");
       // the captain's roster list shows the invited player
       const list = await get(CAPTAIN, `captain_id=${CAP}`);
       expect(list.json.roster.map((x: Record<string, unknown>) => [x.user_id, x.status, x.display_name])).toEqual([[P2, "invited", "Quinn Two"]]);
