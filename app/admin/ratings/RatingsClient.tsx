@@ -2,9 +2,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSupabaseBrowser } from "@/lib/supabase/useSupabaseBrowser";
-import { formatStars, parseRatingInput } from "@/lib/ratings/starScale";
 import { ratedLine, visiblePlayers } from "@/lib/ratings/ratingsPageHelpers";
-import RatingRow, { type RowState } from "./RatingRow";
+import { formatStars } from "@/lib/ratings/starScale";
+import RatingRow from "./RatingRow";
+import { useRowSaver } from "./useRowSaver";
 import AllPlayersPanel from "./AllPlayersPanel";
 import type { Board, BoardPlayer, TournamentChoice } from "@/lib/ratings/adminSetRating";
 
@@ -23,10 +24,8 @@ export default function RatingsClient() {
   const [tab, setTab] = useState<"teams" | "all">("teams");
   const [search, setSearch] = useState("");
   const [unratedOnly, setUnratedOnly] = useState(false);
-  const [rows, setRows] = useState<Record<string, RowState>>({});
   const [justRated, setJustRated] = useState<Set<string>>(new Set());
   const inputs = useRef<Record<string, HTMLInputElement | null>>({});
-  const busy = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (!supabase) return;
@@ -61,36 +60,33 @@ export default function RatingsClient() {
       if (r.status !== 200) return setError("The players did not load. Check the connection and reload.");
       setError(null);
       setBoard(r.json as unknown as Board);
-      setRows({});
+      resetRows();
       setJustRated(new Set());
     });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, tid, token, reloadKey]);
 
   const list = useMemo(() => visiblePlayers(board?.players ?? [], search, unratedOnly, justRated, (p) => p.user_id), [board, search, unratedOnly, justRated]);
 
-  async function save(p: BoardPlayer, text: string, focusNext: boolean) {
-    if (busy.current.has(p.user_id)) return;
-    const parsed = parseRatingInput(text);
-    if (!parsed.ok) return setRows((s) => ({ ...s, [p.user_id]: { text, status: "error", message: parsed.message } }));
-    busy.current.add(p.user_id);
-    setRows((s) => ({ ...s, [p.user_id]: { text, status: "saving" } }));
-    const r = await api("POST", API, { user_id: p.user_id, rating: parsed.value, tournament_id: tid });
-    busy.current.delete(p.user_id);
-    if (r.status !== 200 || !r.json?.ok) {
-      const msg = r.status === 0 ? "No connection. Your number is still here. Press Enter again." : String(r.json?.error ?? "That did not save. Try again.");
-      return setRows((s) => ({ ...s, [p.user_id]: { text, status: "error", message: msg } }));
-    }
-    const rating = Number(r.json.rating);
-    const previous = r.json.previous == null ? null : Number(r.json.previous);
-    setRows((s) => ({ ...s, [p.user_id]: { text: formatStars(rating), status: "saved", previous, message: typeof r.json?.note === "string" ? r.json.note : undefined } }));
-    setJustRated((s) => new Set(s).add(p.user_id));
-    setBoard((b) => (b ? { ...b, players: b.players.map((x) => (x.user_id === p.user_id ? { ...x, rating, rated: true, manual: true } : x)), rated_count: b.players.filter((x) => x.rated || x.user_id === p.user_id).length } : b));
-    if (focusNext) {
-      const idx = list.findIndex((x) => x.user_id === p.user_id);
-      const next = list[idx + 1];
+  const listRef = useRef<BoardPlayer[]>([]);
+  listRef.current = list;
+  const saver = useRowSaver({
+    api,
+    url: API,
+    current: (id) => listRef.current.find((x) => x.user_id === id)?.rating ?? null,
+    tournamentId: () => tid,
+    onSaved: (id, rating) => {
+      setJustRated((s) => new Set(s).add(id));
+      setBoard((b) => (b ? { ...b, players: b.players.map((x) => (x.user_id === id ? { ...x, rating, rated: true, manual: true } : x)), rated_count: b.players.filter((x) => x.rated || x.user_id === id).length } : b));
+    },
+    focusNext: (id) => {
+      const l = listRef.current;
+      const next = l[l.findIndex((x) => x.user_id === id) + 1];
       if (next) inputs.current[next.user_id]?.focus();
-    }
-  }
+    },
+  });
+  const rows = saver.rows;
+  const resetRows = saver.reset;
 
   return (
     <div className="mx-auto max-w-3xl space-y-5 pb-24">
@@ -158,9 +154,11 @@ export default function RatingsClient() {
                 registerInput={(el) => {
                   inputs.current[p.user_id] = el;
                 }}
-                onChange={(text) => setRows((s) => ({ ...s, [p.user_id]: { text, status: "idle" } }))}
-                onEnter={() => void save(p, rows[p.user_id]?.text ?? "", true)}
-                onUndo={(prev) => void save(p, formatStars(prev), false)}
+                onChange={(text) => saver.edit(p.user_id, text)}
+                onEnter={() => void saver.enter(p.user_id)}
+                onSave={() => void saver.button(p.user_id)}
+                onBlur={() => void saver.blur(p.user_id)}
+                onUndo={(prev) => void saver.undo(p.user_id, prev)}
               />
             ))}
           </ul>
