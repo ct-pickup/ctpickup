@@ -53,7 +53,9 @@ function seed(o: { status?: string; verified?: boolean; method?: string | null; 
 }
 function cleanup() {
   q(`delete from public.admin_audit_log where detail->>'captain_id' = '${CAP}'`);
-  q(`delete from public.tournaments where id = '${T}'`); // captains, roster and matches go with it
+  q(`delete from public.tournament_roster where captain_id = '${CAP}'`); // the roster table has no cascade here (production's shape)
+  q(`delete from public.tournament_matches where tournament_id = '${T}'`);
+  q(`delete from public.tournaments where id = '${T}'`); // captains go with it
   q(`delete from auth.users where id in ('${USER}', '${MEMBER}')`);
 }
 const mark = () => markCaptainPaid(pgClient(), { tournamentId: T, captainId: CAP, actorId: ADMIN });
@@ -230,9 +232,12 @@ describe.skipIf(!SQL_TESTS_ENABLED)("the rollback block", () => {
 });
 
 describe("the migration file", () => {
-  it("is numbered after every other migration", () => {
+  it("is numbered after the migration that was last when it was written, and no other migration shares its number", () => {
     const names = readdirSync(new URL("../../supabase/migrations", import.meta.url)).filter((n) => n.endsWith(".sql")).sort();
-    expect(names[names.length - 1]).toBe("20261202000000_tournament_captains_payment_method_manual.sql");
+    const mine = "20261202000000_tournament_captains_payment_method_manual.sql";
+    expect(names).toContain(mine);
+    expect(names.filter((n) => n.startsWith("20261202000000"))).toEqual([mine]);
+    expect(names.indexOf(mine)).toBeGreaterThan(names.indexOf("20261201000000_tournament_group_members_hide_draw_columns.sql"));
   });
   it("has the rollback block and the read only checks at the top, a guard, a transaction, and touches only the payment method rule", () => {
     const head = MIGRATION.slice(0, MIGRATION.indexOf("\nbegin;\n"));
