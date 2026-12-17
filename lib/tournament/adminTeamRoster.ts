@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { loadCapacity } from "@/lib/tournament/capacity";
-import { profileDisplayName } from "@/lib/tournament/displayNames";
+import { fullPersonName } from "@/lib/tournament/displayNames";
+import { nameSearchFilter, nameSearchTokens } from "@/lib/admin/nameSearch";
 import { isPaidOrReadyCaptainStatus } from "@/lib/tournament/outdoorTournamentConstants";
 import { rosterIsFull, effectiveRosterCap } from "@/lib/tournament/rosterCap";
 import { syncCaptainPlayersPaid } from "@/lib/tournament/syncCaptainPlayersPaid";
@@ -83,7 +84,7 @@ async function loadName(admin: SupabaseClient, userId: string): Promise<{ error:
   if (r.error) return { error: r.error.message, name: null };
   const row = r.data as { first_name?: string | null; last_name?: string | null } | null;
   if (!row) return { error: null, name: null };
-  return { error: null, name: profileDisplayName(row.first_name, row.last_name) };
+  return { error: null, name: fullPersonName(row.first_name, row.last_name) };
 }
 
 async function loadTournament(admin: SupabaseClient, tournamentId: string) {
@@ -284,7 +285,7 @@ export async function removePlayerFromTeam(
   return { ok: true, data: { players } };
 }
 
-// ---- what the panel shows (names as "First L.", nothing private) ----
+// ---- what the panel shows (admin only: full names, nothing else private) ----
 
 export type PanelMember = { user_id: string; name: string; is_captain: boolean; status: "captain" | "accepted" | "invited" };
 export type PanelTeam = { captain_id: string; team_name: string; captain: string; paid: boolean; approved: boolean; closed: boolean; players: number; cap: number; members: PanelMember[] };
@@ -301,7 +302,7 @@ export async function loadTeamsPanel(admin: SupabaseClient, tournamentId: string
   const userIds = [...new Set([...capRows.map((c) => c.user_id).filter(Boolean), ...rosRows.map((r) => r.user_id)].map(String))];
   const profs = userIds.length ? await admin.from("profiles").select("id,first_name,last_name").in("id", userIds) : { data: [], error: null };
   if (profs.error) return { error: "The names did not load. Try again." };
-  const names = new Map(((profs.data ?? []) as Array<{ id: string; first_name: string | null; last_name: string | null }>).map((p) => [String(p.id), profileDisplayName(p.first_name, p.last_name)]));
+  const names = new Map(((profs.data ?? []) as Array<{ id: string; first_name: string | null; last_name: string | null }>).map((p) => [String(p.id), fullPersonName(p.first_name, p.last_name)]));
   const room = await loadCapacity(admin, tournamentId);
   const teams: PanelTeam[] = capRows.map((c) => {
     const mine = rosRows.filter((r) => String(r.captain_id) === String(c.id));
@@ -325,34 +326,24 @@ export async function loadTeamsPanel(admin: SupabaseClient, tournamentId: string
   return { teams, full: room.ok ? room.capacity.full : false, max: room.ok ? room.capacity.max : null };
 }
 
-const MAX_TOKENS = 4;
-const MAX_TOKEN_LENGTH = 40;
 export const SEARCH_LIMIT = 10;
 
-/** Words to look for. Only letters, numbers and . _ ' - survive, so nothing typed can change the shape of the filter. */
-export function playerSearchTokens(q: string): string[] {
-  return String(q ?? "")
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}._'\- ]+/gu, " ")
-    .split(/\s+/)
-    .map((t) => t.trim().slice(0, MAX_TOKEN_LENGTH))
-    .filter(Boolean)
-    .slice(0, MAX_TOKENS);
-}
+/** Words to look for (shared with the Ratings All players search). */
+export const playerSearchTokens = nameSearchTokens;
 
-/** Find players by name or username. Returns "First L." and which team of this tournament they are on. Never a username, email, rating or phone. */
+/** Find players by name or username. Returns the full name and which team of this tournament they are on. Never a username, email, rating or phone. */
 export async function searchPlayers(admin: SupabaseClient, input: { q: string; tournamentId: string }): Promise<{ players: PlayerHit[] } | { error: string }> {
   const tokens = playerSearchTokens(input.q);
   if (!tokens.length) return { players: [] };
   let query = admin.from("profiles").select("id,first_name,last_name");
-  for (const t of tokens) query = query.or(`first_name.ilike.*${t}*,last_name.ilike.*${t}*,username.ilike.*${t}*`);
+  for (const t of tokens) query = query.or(nameSearchFilter(t));
   const res = await query.order("last_name", { ascending: true, nullsFirst: false }).order("first_name", { ascending: true, nullsFirst: false }).order("id", { ascending: true }).limit(SEARCH_LIMIT);
   if (res.error) return { error: "The search did not work. Try again in a moment." };
   const rows = (res.data ?? []) as Array<{ id: string; first_name: string | null; last_name: string | null }>;
   const players: PlayerHit[] = [];
   for (const r of rows) {
     const on = input.tournamentId ? await teamOfPlayer(admin, input.tournamentId, String(r.id)) : { error: null, team: null, others: 0 };
-    players.push({ user_id: String(r.id), name: profileDisplayName(r.first_name, r.last_name), team: on.team ? on.team.teamName : null });
+    players.push({ user_id: String(r.id), name: fullPersonName(r.first_name, r.last_name), team: on.team ? on.team.teamName : null });
   }
   return { players };
 }

@@ -280,7 +280,7 @@ describe.skipIf(!REHEARSAL_ENABLED)("admin team tools (real Postgres)", () => {
       expect((await post({ action: "nope" })).status).toBe(400);
     });
 
-    it("search finds a player by part of a name or username in any case, shows First L. and the team they are on, and nothing private", async () => {
+    it("search finds a player by part of a name or username in any case, shows the full name and the team they are on, and nothing private", async () => {
       const cap = fresh();
       const t = (await addTeam(cap, "Findable")).json.captain_id;
       const mate = fresh();
@@ -290,7 +290,7 @@ describe.skipIf(!REHEARSAL_ENABLED)("admin team tools (real Postgres)", () => {
         expect(r.status, JSON.stringify(r.json)).toBe(200);
         const hit = r.json.players.find((p: any) => p.user_id === P(mate).id);
         expect(hit, `q=${text}`).toBeTruthy();
-        expect(hit).toEqual({ user_id: P(mate).id, name: `${P(mate).first} ${P(mate).last[0]}.`, team: "Findable" });
+        expect(hit).toEqual({ user_id: P(mate).id, name: `${P(mate).first} ${P(mate).last}`, team: "Findable" });
       }
       expect((await get(`tournament_id=${tid}&q=`)).json.players).toEqual([]);
       expect((await get(`tournament_id=${tid}&q=${encodeURIComponent("a,b);drop table x;--")}`)).status).toBe(200);
@@ -308,7 +308,6 @@ describe.skipIf(!REHEARSAL_ENABLED)("admin team tools (real Postgres)", () => {
       for (const p of people) {
         expect(text).not.toContain(p.ig);
         expect(text).not.toContain(p.username);
-        expect(text).not.toContain(p.display);
       }
       expect(text).not.toMatch(/instagram|@|payment_method|stripe|email|reliability|"score"|star_rating|rating_exact|zip_code|nearest_venue|venmo/i);
       for (const t of list.json.teams) expect(Object.keys(t).sort()).toEqual(["approved", "cap", "captain", "captain_id", "closed", "members", "paid", "players", "team_name"]);

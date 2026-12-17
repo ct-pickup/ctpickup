@@ -60,7 +60,7 @@ describe("the rules, on the in-memory database", () => {
     db.tables.tournament_roster!.push({ id: "r1", captain_id: "c2", tournament_id: "t1", user_id: "p1", status: "accepted" });
     const r = await addPlayerToTeam(client(db), { actorId: "admin", captainId: "c1", userId: "p1" });
     expect(r).toMatchObject({ ok: false, status: 409 });
-    expect((r as { error: string }).error).toMatch(/Sam R\. is already on the team Betas in this tournament/);
+    expect((r as { error: string }).error).toMatch(/Sam Rivera is already on the team Betas in this tournament/);
     expect(db.tables.tournament_roster).toHaveLength(1);
   });
   it("never removes the captain, and a missing player is a plain 404", async () => {
