@@ -228,6 +228,6 @@ describe("the list and the team averages", () => {
     const all = JSON.stringify([(await call("GET", "")).json, (await call("GET", `?tournament_id=${T}`)).json, (await set("p1", 2)).json]);
     expect(all).not.toContain(SECRET.instagram);
     expect(all).not.toContain(SECRET.pay);
-    expect(all).not.toMatch(/"score"|reliability|verification|star_rating|instagram|payment/i);
+    expect(all).not.toMatch(/"score"|reliability(?!_raised)|verification|star_rating|instagram|payment/i);
   });
 });

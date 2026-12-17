@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { eligibilityFor, loadEligibility, type Eligibility } from "@/lib/ratings/eligibility";
+import { ADMIN_SET_RELIABILITY_ACTION, ELITE_RELIABILITY } from "@/lib/ratings/eligibility";
 import { ADMIN_SET_RATING_ACTION, loadExactRatings } from "@/lib/ratings/exactRatings";
 import { DEFAULT_BANDS, eligibilityCap, formatStars, parseRatingInput, scoreForExact, type StarBand } from "@/lib/ratings/starScale";
 import { profileDisplayName } from "@/lib/tournament/displayNames";
@@ -37,10 +38,10 @@ export async function loadBands(admin: Db): Promise<StarBand[]> {
 }
 
 export type SetRatingResult =
-  | { ok: true; changed: boolean; previous: number | null; rating: number; note: string | null }
+  | { ok: true; changed: boolean; previous: number | null; rating: number; note: string | null; reliability_raised: boolean }
   | { ok: false; status: number; error: string };
 
-export async function setPlayerRating(admin: Db, input: { adminId: string; userId: string; rating: unknown; tournamentId?: string | null }): Promise<SetRatingResult> {
+export async function setPlayerRating(admin: Db, input: { adminId: string; userId: string; rating: unknown; tournamentId?: string | null; knownElite?: boolean }): Promise<SetRatingResult> {
   const parsed = parseRatingInput(input.rating);
   if (!parsed.ok) return { ok: false, status: 400, error: parsed.message };
   if (!input.userId) return { ok: false, status: 400, error: "Pick a player first." };
@@ -59,19 +60,30 @@ export async function setPlayerRating(admin: Db, input: { adminId: string; userI
   const row = (cur.error ? null : cur.data) as { star_rating?: unknown; verification?: string | null; reliability?: unknown } | null;
   const hadRow = !!row;
 
-  if (hadRow && previous === target.exact && Number(row?.star_rating) === target.star) {
-    return { ok: true, changed: false, previous, rating: target.exact, note: null };
+  // "Known elite player": raise show-up reliability to 85 (never above, never lower) so the 4.5 and 5.0 levels are not pulled down. Verified players only.
+  const wantElite = input.knownElite === true;
+  if (wantElite && (row?.verification ?? "self") === "self") return { ok: false, status: 400, error: "Verify this player first. Only verified players can be marked as known elite." };
+  const oldReliability = row?.reliability == null || !Number.isFinite(Number(row.reliability)) ? null : Number(row.reliability);
+  const raiseReliability = wantElite && hadRow && (oldReliability == null || oldReliability < ELITE_RELIABILITY);
+  const ratingChanged = !(hadRow && previous === target.exact && Number(row?.star_rating) === target.star);
+
+  if (!ratingChanged && !raiseReliability) {
+    return { ok: true, changed: false, previous, rating: target.exact, note: null, reliability_raised: false };
   }
 
   // The same first step as the normal approval flow: make sure the row exists (defaults for everything but the score), then set the score.
-  const up = await admin.from("player_ratings").upsert({ user_id: input.userId, score: target.score, updated_at: new Date().toISOString() }, { onConflict: "user_id" });
+  // Score and reliability go in one write, so the star trigger sees both together.
+  const payload: Record<string, unknown> = { user_id: input.userId, updated_at: new Date().toISOString() };
+  if (ratingChanged) payload.score = target.score;
+  if (raiseReliability) payload.reliability = ELITE_RELIABILITY;
+  const up = await admin.from("player_ratings").upsert(payload, { onConflict: "user_id" });
   if (up.error) return { ok: false, status: 500, error: SET_RATING_ERRORS.failed };
 
   // The database moves a player's half star slowly (it only changes once the score is a full point past the edge). A hand-set rating
   // is exact, so put the half star where the typed number belongs. A later rated game goes back to the normal rules.
   const after = await admin.from("player_ratings").select("star_rating,verification,reliability").eq("user_id", input.userId).maybeSingle();
   const starNow = after.error ? null : Number((after.data as { star_rating?: unknown } | null)?.star_rating);
-  if (starNow !== null && starNow !== target.star) {
+  if (ratingChanged && starNow !== null && starNow !== target.star) {
     const fix = await admin.from("player_ratings").update({ star_rating: target.star }).eq("user_id", input.userId);
     if (fix.error) return { ok: false, status: 500, error: SET_RATING_ERRORS.failed };
   }
@@ -79,17 +91,28 @@ export async function setPlayerRating(admin: Db, input: { adminId: string; userI
   const fresh = await loadExactRatings(admin, [input.userId]);
   const shown = fresh.get(input.userId)?.exact ?? target.exact;
 
-  const audit = await admin.from("admin_audit_log").insert({
-    actor_id: input.adminId,
-    action: ADMIN_SET_RATING_ACTION,
-    detail: { user_id: input.userId, old_rating: previous, new_rating: shown, tournament_id: input.tournamentId ?? null, at: new Date().toISOString() },
-  });
-  if (audit.error) return { ok: false, status: 500, error: SET_RATING_ERRORS.auditFailed };
+  if (ratingChanged) {
+    const audit = await admin.from("admin_audit_log").insert({
+      actor_id: input.adminId,
+      action: ADMIN_SET_RATING_ACTION,
+      detail: { user_id: input.userId, old_rating: previous, new_rating: shown, tournament_id: input.tournamentId ?? null, at: new Date().toISOString() },
+    });
+    if (audit.error) return { ok: false, status: 500, error: SET_RATING_ERRORS.auditFailed };
+  }
+  if (raiseReliability) {
+    const relAudit = await admin.from("admin_audit_log").insert({
+      actor_id: input.adminId,
+      action: ADMIN_SET_RELIABILITY_ACTION,
+      detail: { user_id: input.userId, old_reliability: oldReliability, new_reliability: ELITE_RELIABILITY, reason: "known_elite", at: new Date().toISOString() },
+    });
+    if (relAudit.error) return { ok: false, status: 500, error: SET_RATING_ERRORS.auditFailed };
+  }
 
   const v = (after.data as { verification?: string | null; reliability?: unknown } | null) ?? null;
   const cap = eligibilityCap(v?.verification ?? row?.verification ?? "self", Number(v?.reliability ?? row?.reliability ?? 0), bands);
   const note = target.star > cap ? `Saved. This player is not verified enough for ${formatStars(target.star)} stars under the normal rules, so after their next rated game the app may move them down to ${formatStars(cap)} stars.` : null;
-  return { ok: true, changed: true, previous, rating: shown, note };
+  const eliteNote = raiseReliability ? `Reliability set to ${ELITE_RELIABILITY}.` : null;
+  return { ok: true, changed: ratingChanged, previous, rating: shown, note: [note, eliteNote].filter(Boolean).join(" ") || null, reliability_raised: raiseReliability };
 }
 
 export type BoardPlayer = { user_id: string; name: string; team_id: string; team_name: string; rating: number | null; rated: boolean; manual: boolean } & Eligibility;

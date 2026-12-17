@@ -6,6 +6,9 @@ import { DEFAULT_BANDS, eligibilityCap, type StarBand } from "@/lib/ratings/star
  * Stars only: the page never sees a raw score or a reliability number.
  */
 export const ADMIN_SET_VERIFICATION_ACTION = "admin_set_verification";
+export const ADMIN_SET_RELIABILITY_ACTION = "admin_set_reliability";
+/** A "known elite player" is given exactly the reliability the 4.5 and 5.0 levels ask for, never more. */
+export const ELITE_RELIABILITY = 85;
 /** player_ratings.reliability defaults to this for a new row. */
 const DEFAULT_RELIABILITY = 92;
 const CHUNK = 200;
@@ -39,3 +42,11 @@ export async function loadEligibility(admin: SupabaseClient, ids: readonly strin
   for (const id of unique) if (!out.has(id)) out.set(id, eligibilityFor("self", null, bands));
   return out;
 }
+
+/** The "Known elite player" tick is offered for a verified player whose reliability is below 85 (otherwise there is nothing to raise). */
+export function canMarkElite(e: Pick<Eligibility, "verified" | "star_cap_if_verified">): boolean {
+  return e.verified && e.star_cap_if_verified < 5;
+}
+
+export const elitePrompt = (name: string) =>
+  `Mark ${name} as a known elite player? This sets their show-up reliability to ${ELITE_RELIABILITY} so ratings of 4.5 and 5.0 are kept. It never lowers it if it is already higher. Their public reliability ring will show at least ${ELITE_RELIABILITY}. Undo brings the rating back but not the reliability.`;
