@@ -23,6 +23,7 @@ import {
 import { perPlayerText, teamPriceRangeText } from "@/shared/tournamentPrice";
 import { previewTournamentFormat } from "@/lib/tournament/adminTournamentSettings";
 import { parseGroupLayout, type FormatPlan } from "@/lib/tournament/tournamentFormat";
+import TeamTools from "./TeamTools";
 
 export const dynamic = "force-dynamic";
 
@@ -390,7 +391,8 @@ export default async function AdminTournamentPage({
               <h3 className="text-small font-semibold text-ink">Teams and groups</h3>
               <p className="mt-1 text-small text-muted">
                 Choose how many teams the tournament takes (8 to 16) and how the groups are split. Leave the group sizes empty to use the default for the number of teams.
-                Press &ldquo;Show matches and rounds&rdquo; to see what a setup comes to before you save it.
+                Press &ldquo;Show matches and rounds&rdquo; to see what a setup comes to before you save it.{" "}
+                <a href="#team-tools" className="underline">Add or remove a team or player</a>
               </p>
             </div>
             {((tournaments || []) as TourneyRow[]).map((t) => {
@@ -571,6 +573,8 @@ export default async function AdminTournamentPage({
             </div>
           )}
         </section>
+
+        <TeamTools tournaments={((tournaments || []) as TourneyRow[]).map((t) => ({ id: t.id, title: t.title || "Tournament" }))} defaultId={active?.id ?? ""} />
 
         <section className="space-y-3">
           <div className="flex flex-wrap items-end justify-between gap-3">
