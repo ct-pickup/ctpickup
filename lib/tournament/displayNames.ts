@@ -22,3 +22,15 @@ export function profileDisplayName(first: unknown, last: unknown): string {
   if (f && l) return `${f} ${l}.`;
   return f || "Player";
 }
+
+/**
+ * The FULL name from a profile's two name columns, for ADMIN-ONLY screens and routes ("Sam Rivera"). Extra spaces collapse, a missing
+ * last (or first) name leaves no gap and no dangling period, and a profile with neither is "Player". Player-facing and public routes must
+ * never use this: they use profileDisplayName ("Sam R.") or publicPersonName.
+ */
+export function fullPersonName(first: unknown, last: unknown): string {
+  const clean = (v: unknown) => String(v ?? "").replace(/\s+/g, " ").trim().replace(/^\.+|\.+$/g, "").trim();
+  const f = clean(first);
+  const l = clean(last);
+  return [f, l].filter(Boolean).join(" ") || "Player";
+}

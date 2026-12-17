@@ -2,6 +2,7 @@ import * as Sentry from "@sentry/nextjs";
 import { NextResponse } from "next/server";
 import { sendPushToUsers } from "@/lib/push/sendExpoPush";
 import { getSupabaseAdmin } from "@/lib/server/runtimeClients";
+import { fullPersonName } from "@/lib/tournament/displayNames";
 import { isMissingColumn } from "@/lib/tournament/paymentConfig";
 import { PAID_OR_READY_CAPTAIN_STATUSES } from "@/lib/tournament/outdoorTournamentConstants";
 import { logMatchScore, startMatch } from "@/lib/tournament/logScore";
@@ -46,7 +47,7 @@ export async function GET(req: Request) {
   const [teamsRes, matchesRes, standingsRes] = await Promise.all([
     admin
       .from("tournament_captains")
-      .select("id, team_name, captain_name")
+      .select("id, team_name, captain_name, user_id")
       .eq("tournament_id", tournament_id)
       .in("status", [...PAID_OR_READY_CAPTAIN_STATUSES]),
     admin
@@ -61,15 +62,27 @@ export async function GET(req: Request) {
   if (matchesRes.error) return NextResponse.json({ error: matchesRes.error.message }, { status: 500 });
   if (standingsRes.error) return NextResponse.json({ error: standingsRes.error.message }, { status: 500 });
 
-  const teams = (teamsRes.data ?? []) as { id: string; team_name: string; captain_name: string }[];
+  const teams = (teamsRes.data ?? []) as { id: string; team_name: string; captain_name: string; user_id?: string | null }[];
   const capIds = teams.map((t) => String(t.id));
 
   type RosterPlayer = { name: string; team_id: string; team_name: string };
   const roster_players: RosterPlayer[] = [];
   const seenRoster = new Set<string>();
 
+  // Admin-only screen: people are shown by their FULL name (never "First L."). A captain uses the profile's name when there is one.
+  const capProfiles = new Map<string, string>();
+  const capUserIds = [...new Set(teams.map((t) => (typeof t.user_id === "string" ? t.user_id : "")).filter(Boolean))];
+  if (capUserIds.length) {
+    const cp = await admin.from("profiles").select("id, first_name, last_name").in("id", capUserIds);
+    if (cp.error) return NextResponse.json({ error: cp.error.message }, { status: 500 });
+    for (const p of cp.data ?? []) {
+      const row = p as { id: string; first_name?: string | null; last_name?: string | null };
+      if (row.first_name || row.last_name) capProfiles.set(String(row.id), fullPersonName(row.first_name, row.last_name));
+    }
+  }
+
   for (const t of teams) {
-    const capName = String(t.captain_name ?? "").trim();
+    const capName = (t.user_id ? capProfiles.get(String(t.user_id)) : undefined) ?? String(t.captain_name ?? "").trim();
     if (!capName) continue;
     const key = `${t.id}|${capName.toLowerCase()}`;
     if (seenRoster.has(key)) continue;
@@ -120,10 +133,7 @@ export async function GET(req: Request) {
       const team = teamByCap.get(capId);
       if (!team) continue;
       const prof = profileMap[uid];
-      const name =
-        prof && (prof.first_name || prof.last_name)
-          ? `${prof.first_name || ""} ${prof.last_name || ""}`.trim()
-          : String(prof?.username ?? "").trim();
+      const name = prof && (prof.first_name || prof.last_name) ? fullPersonName(prof.first_name, prof.last_name) : String(prof?.username ?? "").trim();
       if (!name) continue;
       const key = `${capId}|${name.toLowerCase()}`;
       if (seenRoster.has(key)) continue;

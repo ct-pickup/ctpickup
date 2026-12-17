@@ -83,7 +83,7 @@ describe.skipIf(!REHEARSAL_ENABLED)("admin Ratings page (real Postgres)", () => 
     expect(g.status, JSON.stringify(g.json)).toBe(200);
     expect(g.json.total).toBe(3);
     // a and b were rated by hand above, d was seeded with no rated game: d is the only unrated one and sorts first
-    expect(g.json.players[0].name).toBe(`${d.first} ${d.last[0]}.`);
+    expect(g.json.players[0].name).toBe(`${d.first} ${d.last}`);
     expect(g.json.rated_count).toBe(2);
     const text = JSON.stringify(g.json);
     expect(text).not.toMatch(/"score"|instagram|ig_handle|payment|reliability/i);

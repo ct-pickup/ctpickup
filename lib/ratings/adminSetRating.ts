@@ -3,7 +3,7 @@ import { eligibilityFor, loadEligibility, type Eligibility } from "@/lib/ratings
 import { ADMIN_SET_RELIABILITY_ACTION, ELITE_RELIABILITY } from "@/lib/ratings/eligibility";
 import { ADMIN_SET_RATING_ACTION, loadExactRatings } from "@/lib/ratings/exactRatings";
 import { DEFAULT_BANDS, eligibilityCap, formatStars, parseRatingInput, scoreForExact, type StarBand } from "@/lib/ratings/starScale";
-import { profileDisplayName } from "@/lib/tournament/displayNames";
+import { fullPersonName } from "@/lib/tournament/displayNames";
 import { PAID_OR_READY_CAPTAIN_STATUSES } from "@/lib/tournament/outdoorTournamentConstants";
 import { isTestTournamentSlug } from "@/lib/tournament/testTournament";
 import { seedTeams } from "@/lib/tournament/seeding";
@@ -146,7 +146,7 @@ export async function loadBoard(admin: Db, tournamentId: string): Promise<Board 
   if (allIds.length) {
     const pr = await admin.from("profiles").select("id,first_name,last_name").in("id", allIds);
     if (pr.error) return { error: SET_RATING_ERRORS.failed };
-    for (const p of (pr.data ?? []) as Array<{ id: string; first_name: string | null; last_name: string | null }>) names.set(String(p.id), profileDisplayName(p.first_name, p.last_name));
+    for (const p of (pr.data ?? []) as Array<{ id: string; first_name: string | null; last_name: string | null }>) names.set(String(p.id), fullPersonName(p.first_name, p.last_name));
   }
   const ratings = await loadExactRatings(admin, allIds, { includeManual: true });
   const eligibility = await loadEligibility(admin, allIds, await loadBands(admin));

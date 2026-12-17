@@ -16,7 +16,7 @@ describe.skipIf(!REHEARSAL_ENABLED)("admin Ratings: All players (real Postgres)"
   const shown = (id: string) => Number(psql(`select rating_exact from public.player_cards where user_id = '${id}'`)[0]);
   const history = () =>
     psql(`select (select count(*) from public.rating_events) || '|' || (select count(*) from public.pickup_runs) || '|' || (select count(*) from public.pickup_run_results) || '|' || (select count(*) from public.tournament_matches) || '|' || (select count(*) from public.rating_result_adjustments) || '|' || (select count(*) from public.points_events) || '|' || (select count(*) from public.session_attendance)`)[0];
-  const short = (p: (typeof people)[number]) => `${p.first} ${p.last[0]}.`;
+  const short = (p: (typeof people)[number]) => `${p.first} ${p.last}`; // admin routes show full names
 
   beforeAll(async () => {
     await startStack();

@@ -194,11 +194,11 @@ describe("the list and the team averages", () => {
     expect(r.json.tournaments.map((t: { id: string }) => t.id)).toEqual(["t-test", T, "t-old"]);
   });
 
-  it("lists captains and accepted players of approved or paid teams only, unrated first, with First L. names", async () => {
+  it("lists captains and accepted players of approved or paid teams only, unrated first, with full names (admin only)", async () => {
     const r = await call("GET", `?tournament_id=${T}`);
     expect(r.status).toBe(200);
     const names = r.json.players.map((p: { name: string; team_name: string; rated: boolean }) => `${p.name}|${p.team_name}|${p.rated ? "rated" : "unrated"}`);
-    expect(names).toEqual(["Ana L.|Alphas|unrated", "Lee K.|Bravos|unrated", "Sam R.|Alphas|rated"]);
+    expect(names).toEqual(["Ana Long|Alphas|unrated", "Lee Kim|Bravos|unrated", "Sam Rivera|Alphas|rated"]);
     expect(r.json).toMatchObject({ rated_count: 1, total: 3 });
   });
 
