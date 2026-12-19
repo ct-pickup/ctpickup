@@ -15,6 +15,9 @@
  *                            A winner v B runner-up | C winner v D runner-up | B winner v A runner-up | D winner v C runner-up
  *                            so the semi-finals are  winner(A1 v B2) v winner(C1 v D2)  and  winner(B1 v A2) v winner(D1 v C2).
  *                            Teams of one group are always in different halves of the draw.
+ *   1 group (one table)      the top 6 go through, ranked by the table. Quarter-finals (rows in this order):
+ *                            1st bye | 4th v 5th | 2nd bye | 3rd v 6th
+ *                            so the semi-finals are  1st v winner(4th v 5th)  and  2nd v winner(3rd v 6th).  Then the final.
  */
 
 export type Qualifier = {
@@ -64,6 +67,20 @@ export function planFirstKnockoutRound(finishes: readonly GroupFinish[]): Knocko
     };
   }
   return { error: `A knockout needs 2 to 4 groups, not ${g}.` };
+}
+
+/** How many teams go through from a single table, and the least a single table can have. */
+export const SINGLE_GROUP_QUALIFIERS = 6;
+
+/** One table, top 6 by the table order. `ranked` is every team in the table, best first. */
+export function planSingleGroupKnockout(ranked: readonly string[]): KnockoutFirstRound | { error: string } {
+  if (ranked.length < SINGLE_GROUP_QUALIFIERS) {
+    return { error: `A single table needs at least ${SINGLE_GROUP_QUALIFIERS} teams for the ${SINGLE_GROUP_QUALIFIERS}-team knockout, not ${ranked.length}.` };
+  }
+  const [t1, t2, t3, t4, t5, t6] = ranked as [string, string, string, string, string, string];
+  const match = (a: string, b: string): KnockoutRow => ({ team_a_id: a, team_b_id: b, is_bye: false });
+  const bye = (a: string): KnockoutRow => ({ team_a_id: a, team_b_id: null, is_bye: true });
+  return { stage: "qf", rows: [bye(t1), match(t4, t5), bye(t2), match(t3, t6)] };
 }
 
 export type StandingLike = {

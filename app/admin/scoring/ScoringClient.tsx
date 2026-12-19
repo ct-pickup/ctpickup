@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSupabaseBrowser } from "@/lib/supabase/useSupabaseBrowser";
 import { ratingReasonText } from "@/shared/ratedTournament";
+import ScheduleTools from "@/app/admin/scoring/ScheduleTools";
+import StandingsPanel, { type RankedStanding, type StandingRow } from "@/app/admin/scoring/StandingsPanel";
 import {
   buildLogScoreBody,
   draftFromMatch,
@@ -10,6 +12,7 @@ import {
   fieldPlan,
   friendlyError,
   matchMarker,
+  matchPlace,
   needsPenaltyWinner,
   parseScore,
   sectionsForScoring,
@@ -28,6 +31,9 @@ type Loaded = {
   roster_players: RosterPlayer[];
   match_goals: Record<string, Goal[]>;
   tournament_status: { is_active: boolean; canceled: boolean; finished: boolean };
+  standings: StandingRow[];
+  standings_ranked: RankedStanding[];
+  tiebreak_rule: string;
 };
 
 type Reply = Partial<Loaded> & {
@@ -300,6 +306,19 @@ export default function ScoringClient() {
         </div>
       ) : null}
 
+      {data ? (
+        <ScheduleTools
+          key={tid}
+          tournamentId={tid}
+          api={api}
+          rule={data.tiebreak_rule}
+          disabled={busy !== null || data.tournament_status.finished}
+          onChanged={load}
+          askConfirm={setConfirm}
+          say={setMessage}
+        />
+      ) : null}
+
       {data && sections.length > 0 ? (
         <section aria-label="Field planner" className="space-y-2 rounded-card border border-line bg-overlay-subtle p-3">
           <h2 className="font-serif text-h3 font-bold text-ink">Fields</h2>
@@ -332,7 +351,9 @@ export default function ScoringClient() {
         </section>
       ) : null}
 
-      {data && sections.length === 0 ? <p className="text-small text-muted">No matches yet. Press Generate groups.</p> : null}
+      {data && sections.length === 0 ? <p className="text-small text-muted">No matches yet. Press Generate groups, or import a schedule.</p> : null}
+
+      {data ? <StandingsPanel standings={data.standings ?? []} ranked={data.standings_ranked ?? []} matches={data.matches ?? []} names={teamName} rule={data.tiebreak_rule ?? "standard"} /> : null}
 
       {sections.map((s) => (
         <section key={s.key} className="space-y-3">
@@ -352,7 +373,9 @@ export default function ScoringClient() {
                     <li key={m.id} className="rounded-card border border-line bg-card p-3">
                       <div className="mb-2 flex items-center justify-between">
                         <Marker m={m} />
-                        <span className="text-caption text-muted">#{m.match_number}</span>
+                        <span className="text-caption text-muted">
+                          {matchPlace(m) ? `${matchPlace(m)} · ` : ""}#{m.match_number}
+                        </span>
                       </div>
                       <div className="flex items-center justify-between gap-2 text-small text-ink">
                         <span className="min-w-0 flex-1 text-right font-semibold">{nameOf(m.team_a_id)}</span>

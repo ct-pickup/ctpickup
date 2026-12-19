@@ -180,8 +180,8 @@ export type FormatPlan = {
 
 export function knockoutShape(groupCount: number): FormatPlan["knockout"] {
   if (groupCount === 2) return [{ stage: "sf", label: "Semi-finals", matches: 2 }, { stage: "final", label: "Final", matches: 1 }];
-  if (groupCount === 3) {
-    // 6 teams. Two byes are stored as quarter-final rows with no opponent, so the stage names stay qf, sf and final.
+  if (groupCount === 3 || groupCount === 1) {
+    // 6 teams (3 groups: two winners-and-runners-up sets; 1 group: the top 6 of one table). Two byes are stored as quarter-final rows with no opponent, so the stage names stay qf, sf and final.
     return [{ stage: "qf", label: "Quarter-finals (2 matches, 2 byes)", matches: 2 }, { stage: "sf", label: "Semi-finals", matches: 2 }, { stage: "final", label: "Final", matches: 1 }];
   }
   return [{ stage: "qf", label: "Quarter-finals", matches: 4 }, { stage: "sf", label: "Semi-finals", matches: 2 }, { stage: "final", label: "Final", matches: 1 }];
