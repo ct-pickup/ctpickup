@@ -12,6 +12,10 @@ export type AdminMatch = {
   group_name: string | null;
   match_number: number;
   round_number?: number | null;
+  /** When the match is scheduled to start (an imported schedule sets it). */
+  scheduled_at?: string | null;
+  /** The field it is played on (an imported schedule sets it, once its column exists). */
+  field_number?: number | null;
   team_a_id: string | null;
   team_b_id: string | null;
   score_a: number | null;
@@ -24,6 +28,19 @@ export type AdminMatch = {
 export type AdminTeam = { id: string; team_name: string };
 export type GoalDraft = { team_id: string; scorer_name: string; minute: string; is_own_goal: boolean };
 export type ScoreDraft = { scoreA: string; scoreB: string; goals: GoalDraft[]; penaltyWinner: string | null };
+
+/** "10:00 AM" in Eastern, the clock the admin and the players use. Empty text for a missing or unreadable time. */
+export function easternClock(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" }).format(d);
+}
+
+/** "10:00 AM · Field 2" for a scheduled match, "" when it has neither. */
+export function matchPlace(m: Pick<AdminMatch, "scheduled_at" | "field_number">): string {
+  return [easternClock(m.scheduled_at), m.field_number ? `Field ${m.field_number}` : ""].filter(Boolean).join(" · ");
+}
 
 export type Marker = "Final" | "Live" | "Not scored" | "Bye" | "Waiting for teams";
 
@@ -45,10 +62,18 @@ export function sectionsForScoring(matches: readonly AdminMatch[]): Section[] {
   for (const [name, ms] of [...groups].sort((a, b) => a[0].localeCompare(b[0]))) {
     const byRound = new Map<number, AdminMatch[]>();
     for (const m of ms) byRound.set(m.round_number ?? 0, [...(byRound.get(m.round_number ?? 0) ?? []), m]);
+    // A match with a field goes by field inside its round (a slot): an imported schedule reads in time order, field 1 first.
+    const inPlayOrder = (a: AdminMatch, b: AdminMatch) => (a.field_number ?? 99) - (b.field_number ?? 99) || a.match_number - b.match_number;
     out.push({
       key: `group:${name}`,
       title: name ? `Group ${name}` : "Group matches",
-      rounds: [...byRound].sort((a, b) => a[0] - b[0]).map(([r, list]) => ({ label: r > 0 ? `Round ${r}` : "Matches", matches: list.sort((a, b) => a.match_number - b.match_number) })),
+      rounds: [...byRound]
+        .sort((a, b) => a[0] - b[0])
+        .map(([r, list]) => {
+          const time = easternClock(list.find((m) => m.scheduled_at)?.scheduled_at);
+          const label = r > 0 ? (time ? `Slot ${r} · ${time}` : `Round ${r}`) : "Matches";
+          return { label, matches: list.sort(inPlayOrder) };
+        }),
     });
   }
   for (const stage of ["qf", "sf", "final"] as const) {

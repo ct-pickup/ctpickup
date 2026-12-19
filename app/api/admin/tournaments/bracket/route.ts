@@ -1,6 +1,7 @@
 import * as Sentry from "@sentry/nextjs";
 import { NextResponse } from "next/server";
 import { sendPushToUsers } from "@/lib/push/sendExpoPush";
+import { notifyBracketLive } from "@/lib/tournament/bracketLivePush";
 import { getSupabaseAdmin } from "@/lib/server/runtimeClients";
 import { fullPersonName } from "@/lib/tournament/displayNames";
 import { isMissingColumn } from "@/lib/tournament/paymentConfig";
@@ -13,7 +14,9 @@ import { loadExactRatings } from "@/lib/ratings/exactRatings";
 import { seedTeams } from "@/lib/tournament/seeding";
 import { effectiveGroupSizes, loadTournamentFormat } from "@/lib/tournament/formatSettings";
 import { MAX_TOURNAMENT_TEAMS, MIN_TOURNAMENT_TEAMS, planFormat, scheduleAllGroups, validateGroupSizes } from "@/lib/tournament/tournamentFormat";
-import { planFirstKnockoutRound, rankGroup, strengthOf, type GroupFinish, type StandingLike } from "@/lib/tournament/knockoutPairing";
+import { planFirstKnockoutRound, planSingleGroupKnockout, strengthOf, type GroupFinish, type StandingLike } from "@/lib/tournament/knockoutPairing";
+import { rankGroupByRule, tieNote } from "@/lib/tournament/tiebreak";
+import { loadTiebreakRule } from "@/lib/tournament/tiebreakSetting";
 import { drawSeededGroups } from "@/lib/tournament/seededDraw";
 import { recordTournamentActivationChange } from "@/lib/admin/surfaceHealth";
 import { finishTournament, isFinished } from "@/lib/tournament/finishTournament";
@@ -24,6 +27,27 @@ export const runtime = "nodejs";
 function bearer(req: Request) {
   const auth = req.headers.get("authorization") || "";
   return auth.startsWith("Bearer ") ? auth.slice(7) : null;
+}
+
+type RankedRow = { group_id: string; team_id: string; rank: number; note: string | null; capped_goal_difference: number | null; strength_of_schedule: number | null };
+
+/** Every group's table in the order the tournament's tiebreaker gives, with a plain note for a place settled by a tiebreaker. */
+function rankedStandings(rule: Parameters<typeof rankGroupByRule>[0], members: Record<string, unknown>[], matches: Record<string, unknown>[]): RankedRow[] {
+  const byGroup = new Map<string, StandingLike[]>();
+  for (const m of members) {
+    const gid = String(m.group_id);
+    byGroup.set(gid, [...(byGroup.get(gid) ?? []), { team_id: String(m.team_id), points: Number(m.points) || 0, goal_difference: Number(m.goal_difference) || 0, goals_for: Number(m.goals_for) || 0, wins: Number(m.wins) || 0, draws: Number(m.draws) || 0, losses: Number(m.losses) || 0, tiebreak_draw: m.tiebreak_draw == null ? null : Number(m.tiebreak_draw) }]);
+  }
+  const groupMatches = matches
+    .filter((m) => String(m.stage) === "group")
+    .map((m) => ({ team_a_id: (m.team_a_id as string | null) ?? null, team_b_id: (m.team_b_id as string | null) ?? null, score_a: (m.score_a as number | null) ?? null, score_b: (m.score_b as number | null) ?? null, completed_at: (m.completed_at as string | null) ?? null }));
+  const out: RankedRow[] = [];
+  for (const [gid, list] of byGroup) {
+    for (const r of rankGroupByRule(rule, list, groupMatches)) {
+      out.push({ group_id: gid, team_id: r.team_id, rank: r.rank, note: tieNote(r), capped_goal_difference: r.capped_goal_difference, strength_of_schedule: r.strength_of_schedule });
+    }
+  }
+  return out;
 }
 
 export async function GET(req: Request) {
@@ -193,10 +217,16 @@ export async function GET(req: Request) {
     finished: isFinished(stateRow ?? {}, (matchesRes.data ?? []) as { stage?: string | null; completed_at?: string | null; is_bye?: boolean | null }[]),
   };
 
+  // The table order under this tournament's tiebreaker rule, per group (additive: the released app ignores it and sorts for itself).
+  const tb = await loadTiebreakRule(admin, tournament_id);
+  const standingsRanked = rankedStandings(tb.rule, (standingsRes.data ?? []) as Record<string, unknown>[], (matchesRes.data ?? []) as Record<string, unknown>[]);
+
   return NextResponse.json({
     teams,
     matches: matchesRes.data ?? [],
     tournament_status,
+    tiebreak_rule: tb.rule,
+    standings_ranked: standingsRanked,
     standings: standingsRes.data ?? [],
     roster_players,
     match_goals,
@@ -405,32 +435,7 @@ export async function POST(req: Request) {
       /* the draw already happened; a missing log line must not undo it */
     }
 
-    const { data: capPush } = await admin
-      .from("tournament_captains")
-      .select("user_id")
-      .eq("tournament_id", tournament_id)
-      .in("id", teams.map((x) => (x as { id: string }).id));
-    // The captains and the players who accepted a place on a drawn team.
-    const rosterPush = await admin
-      .from("tournament_roster")
-      .select("user_id")
-      .eq("tournament_id", tournament_id)
-      .eq("status", "accepted")
-      .in("captain_id", teams.map((x) => (x as { id: string }).id));
-    const ids = [
-      ...new Set(
-        [...(capPush || []), ...(rosterPush.error ? [] : (rosterPush.data ?? []))]
-          .map((r: { user_id: string | null }) => r.user_id)
-          .filter((x): x is string => typeof x === "string" && x.length > 0),
-      ),
-    ];
-    if (ids.length) {
-      await sendPushToUsers(admin, ids, {
-        title: "Bracket is live",
-        body: "Group stage matches are published. Open Tournaments → View bracket.",
-        data: { kind: "tournament_bracket_generated", tournament_id },
-      });
-    }
+    await notifyBracketLive(admin, String(tournament_id), teams.map((x) => String((x as { id: string }).id)));
 
     return NextResponse.json({
       ok: true,
@@ -575,7 +580,7 @@ export async function POST(req: Request) {
     if (groupsRes.error) return NextResponse.json({ error: groupsRes.error.message }, { status: 500 });
 
     const groupRows = groupsRes.data || [];
-    if (groupRows.length < 2) {
+    if (groupRows.length < 1) {
       return NextResponse.json({ error: "Need at least 2 groups before knockout." }, { status: 400 });
     }
 
@@ -606,27 +611,35 @@ export async function POST(req: Request) {
       byGroup.get(gid)!.push(r);
     }
 
-    // The two qualifiers of each group: points, goal difference, goals scored, head-to-head, then the stored draw.
-    const finishes: GroupFinish[] = [];
-    for (let gi = 0; gi < groupRows.length; gi++) {
-      const g = groupRows[gi]!;
-      const gid = String(g.id);
-      const gName = String(g.group_name || "");
-      const mems = byGroup.get(gid) || [];
-      if (mems.length < 2) {
-        return NextResponse.json(
-          { error: `Group ${gName || gid} needs at least 2 teams with standings before knockout.` },
-          { status: 400 },
-        );
+    // The tournament's tiebreaker (standard unless an admin chose another): points first, then the rule's steps, then the stored draw.
+    const { rule: tiebreakRule } = await loadTiebreakRule(admin, String(tournament_id));
+    let first: ReturnType<typeof planFirstKnockoutRound>;
+    if (groupRows.length === 1) {
+      // One table: the top 6 go through (1st and 2nd have byes, 3rd v 6th, 4th v 5th).
+      const mems = byGroup.get(String(groupRows[0]!.id)) || [];
+      first = planSingleGroupKnockout(rankGroupByRule(tiebreakRule, mems, groupMatches).map((t) => t.team_id));
+    } else {
+      // The two qualifiers of each group.
+      const finishes: GroupFinish[] = [];
+      for (let gi = 0; gi < groupRows.length; gi++) {
+        const g = groupRows[gi]!;
+        const gid = String(g.id);
+        const gName = String(g.group_name || "");
+        const mems = byGroup.get(gid) || [];
+        if (mems.length < 2) {
+          return NextResponse.json(
+            { error: `Group ${gName || gid} needs at least 2 teams with standings before knockout.` },
+            { status: 400 },
+          );
+        }
+        const sorted = rankGroupByRule(tiebreakRule, mems, groupMatches);
+        finishes.push({
+          winner: { team_id: sorted[0]!.team_id, group: gi, strength: strengthOf(sorted[0]!) },
+          runner: { team_id: sorted[1]!.team_id, group: gi, strength: strengthOf(sorted[1]!) },
+        });
       }
-      const sorted = rankGroup(mems, groupMatches);
-      finishes.push({
-        winner: { team_id: sorted[0]!.team_id, group: gi, strength: strengthOf(sorted[0]!) },
-        runner: { team_id: sorted[1]!.team_id, group: gi, strength: strengthOf(sorted[1]!) },
-      });
+      first = planFirstKnockoutRound(finishes);
     }
-
-    const first = planFirstKnockoutRound(finishes);
     if ("error" in first) return NextResponse.json({ error: first.error }, { status: 400 });
 
     // Only now, with every check passed, are the old knockout matches removed (a rated tournament takes their rating effect back out first).
