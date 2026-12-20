@@ -12,7 +12,8 @@ import { HUB_REGIONS } from "@/lib/pickup/hubRegions";
 import { normalizeUsZipDigits } from "@/lib/zipRegion";
 import { PAID_OR_READY_CAPTAIN_STATUSES, isPaidOrReadyCaptainStatus } from "@/lib/tournament/outdoorTournamentConstants";
 import { isMissingColumn } from "@/lib/tournament/paymentConfig";
-import { previewTournamentFormat, setRangeOverride, setTournamentFormat, setTournamentTimes, setTravelRange } from "@/lib/tournament/adminTournamentSettings";
+import { previewTournamentFormat, setRangeOverride, setTiebreakRule, setTournamentFormat, setTournamentTimes, setTravelRange } from "@/lib/tournament/adminTournamentSettings";
+import { importGroupSchedule } from "@/lib/tournament/importGroupSchedule";
 import { MAX_TOURNAMENT_TEAMS, MIN_TOURNAMENT_TEAMS, parseGroupLayout } from "@/lib/tournament/tournamentFormat";
 import { tournamentTimeToUtcIso } from "@/lib/tournament/tournamentTime";
 import { sendCaptainNotice } from "@/lib/tournament/captainNotices";
@@ -361,6 +362,31 @@ export async function POST(req: Request) {
     });
     if (!r.ok) return NextResponse.json({ error: r.error, code: r.code, needs_confirm: r.code === "confirm_required" || undefined }, { status: r.status });
     revalidatePath("/admin/tournament");
+    return NextResponse.json({ ok: true, ...r.data });
+  }
+
+  if (action === "set_tiebreak_rule") {
+    const r = await setTiebreakRule(admin, { actorId: guard.userId, tournamentId: String(body.tournament_id || "").trim(), rule: body.rule });
+    if (!r.ok) return NextResponse.json({ error: r.error, code: r.code }, { status: r.status });
+    revalidatePath("/admin/tournament");
+    return NextResponse.json({ ok: true, ...r.data });
+  }
+
+  if (action === "import_group_schedule") {
+    // Replaces the group stage with a pasted schedule. dry_run: true only checks it. Needs confirm_wipe: true when matches or groups exist.
+    const r = await importGroupSchedule(admin, {
+      actorId: guard.userId,
+      tournamentId: String(body.tournament_id || "").trim(),
+      text: body.text,
+      date: body.date,
+      confirmWipe: body.confirm_wipe === true,
+      dryRun: body.dry_run === true,
+      notify: body.notify === true,
+    });
+    if (!r.ok) {
+      return NextResponse.json({ error: r.error, code: r.code, needs_confirm: r.code === "confirm_required" || undefined, report: r.report, scored_matches: r.wipe?.scored_matches, total_matches: r.wipe?.total_matches }, { status: r.status });
+    }
+    if (!r.data.dry_run) revalidatePath("/admin/tournament");
     return NextResponse.json({ ok: true, ...r.data });
   }
 

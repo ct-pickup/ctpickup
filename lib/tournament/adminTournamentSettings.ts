@@ -5,6 +5,8 @@ import { tournamentTimeToUtcIso } from "@/lib/tournament/tournamentTime";
 import { PAID_OR_READY_CAPTAIN_STATUSES } from "@/lib/tournament/outdoorTournamentConstants";
 import { CONFIRM_REQUIRED_CODE, groupsNeedConfirm, groupsWipeMessage, loadWipeSummary } from "@/lib/tournament/generateGuard";
 import { loadTournamentFormat, type TournamentFormatSettings } from "@/lib/tournament/formatSettings";
+import { TIEBREAK_DESCRIPTION, TIEBREAK_LABEL, TIEBREAK_RULES, type TiebreakRule } from "@/lib/tournament/tiebreak";
+import { loadTiebreakRule } from "@/lib/tournament/tiebreakSetting";
 import {
   MAX_TOURNAMENT_TEAMS,
   MIN_TOURNAMENT_TEAMS,
@@ -278,4 +280,34 @@ export async function setTournamentFormat(admin: SupabaseClient, input: FormatIn
   const after = await previewTournamentFormat(admin, input.tournamentId);
   if (!after.ok) return fail(500, "lookup_failed", after.error);
   return { ok: true, data: { settings: after.settings, preview: after.preview } };
+}
+
+/**
+ * Admin only. Saves how this tournament's group tables break ties (standard or frost_cup). It changes nothing that is already stored: the
+ * table order shown and the next Generate Knockout use it. One audit line says who and what it was before.
+ */
+export async function setTiebreakRule(
+  admin: SupabaseClient,
+  input: { actorId: string; tournamentId: string; rule: unknown },
+): Promise<SettingsOutcome<{ rule: TiebreakRule; label: string; description: string }>> {
+  if (!(await actorIsAdmin(admin, input.actorId))) return NOT_ADMIN;
+  if (!input.tournamentId) return fail(400, "missing_tournament_id", "Missing tournament.");
+  const wanted = String(input.rule ?? "").trim().toLowerCase();
+  if (!(TIEBREAK_RULES as readonly string[]).includes(wanted)) return fail(400, "invalid_rule", "Choose Standard or Frost Cup.");
+  const rule = wanted as TiebreakRule;
+
+  const cur = await admin.from("tournaments").select("id").eq("id", input.tournamentId).maybeSingle();
+  if (cur.error) return fail(500, "lookup_failed", cur.error.message);
+  if (!cur.data) return fail(404, "tournament_not_found", "Tournament not found.");
+  const before = await loadTiebreakRule(admin, input.tournamentId);
+
+  const { error } = await admin.from("tournaments").update({ tiebreak_rule: rule }).eq("id", input.tournamentId);
+  if (error) {
+    if (isMissingColumn(error)) {
+      return fail(503, "needs_migration", "This needs the database update 20261220000000_tournament_custom_schedule.sql first. Until then every tournament uses the standard tiebreakers.");
+    }
+    return fail(500, "save_failed", error.message);
+  }
+  await audit(admin, input.actorId, "tournament_tiebreak_rule_set", { tournament_id: input.tournamentId, from: before.rule, to: rule });
+  return { ok: true, data: { rule, label: TIEBREAK_LABEL[rule], description: TIEBREAK_DESCRIPTION[rule] } };
 }

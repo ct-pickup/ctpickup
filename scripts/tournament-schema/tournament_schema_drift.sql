@@ -1,6 +1,6 @@
 -- Tournament schema drift. READ ONLY. Returns ONLY what is missing; an empty result means no drift.
 -- Generated from the code by scripts/tournament-schema/generate-drift-query.mjs (do not edit by hand; the tests check it is current).
--- Checks 18 tables, 158 columns, 1 table relationships and 3 functions that the server and the app code use.
+-- Checks 18 tables, 160 columns, 1 table relationships and 3 functions that the server and the app code use.
 -- Run it in the Supabase SQL editor. Columns: problem, tbl, col, used_by (a file that uses it).
 with need_tables(tbl, used_by) as (values
   ('chat_room_members', 'lib/chat/tournamentTeamRoom.ts'),
@@ -97,6 +97,7 @@ need_cols(tbl, col, used_by) as (values
   ('tournament_match_runs', 'match_id', 'lib/tournament/hiddenRuns.ts'),
   ('tournament_match_runs', 'run_id', 'lib/home/calendarWeek.ts'),
   ('tournament_matches', 'completed_at', 'app/api/admin/tournaments/bracket/route.ts'),
+  ('tournament_matches', 'field_number', 'lib/tournament/importGroupSchedule.ts'),
   ('tournament_matches', 'group_name', 'lib/admin/database/queries.ts'),
   ('tournament_matches', 'id', 'app/api/admin/tournaments/bracket/route.ts'),
   ('tournament_matches', 'is_bye', 'app/api/admin/tournaments/bracket/route.ts'),
@@ -130,7 +131,7 @@ need_cols(tbl, col, used_by) as (values
   ('tournament_roster', 'invited_at', 'app/api/tournament/roster/route.ts'),
   ('tournament_roster', 'responded_at', 'app/api/tournament/roster/route.ts'),
   ('tournament_roster', 'status', 'app/api/admin/tournaments/bracket/route.ts'),
-  ('tournament_roster', 'tournament_id', 'app/api/admin/tournaments/bracket/route.ts'),
+  ('tournament_roster', 'tournament_id', 'app/api/admin/tournaments/route.ts'),
   ('tournament_roster', 'user_id', 'app/api/admin/tournaments/bracket/route.ts'),
   ('tournament_roster_prelim', 'captain_id', 'app/api/tournament/captain/submit-claim/route.ts'),
   ('tournament_roster_prelim', 'full_name', 'app/api/tournament/captain/submit-claim/route.ts'),
@@ -163,6 +164,7 @@ need_cols(tbl, col, used_by) as (values
   ('tournaments', 'start_at', 'app/api/admin/tournaments/route.ts'),
   ('tournaments', 'start_reminder_sent_at', 'lib/tournament/tournamentReminders.ts'),
   ('tournaments', 'target_teams', 'app/api/admin/tournaments/route.ts'),
+  ('tournaments', 'tiebreak_rule', 'lib/tournament/adminTournamentSettings.ts'),
   ('tournaments', 'title', 'app/admin/page.tsx'),
   ('tournaments', 'updated_at', 'lib/admin/database/queries.ts'),
   ('tournaments', 'venue', 'app/api/admin/tournaments/route.ts'),

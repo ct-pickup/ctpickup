@@ -39,6 +39,8 @@ const EXTRA_COLUMNS = [
   ["tournament_group_members", "seed", "app/api/admin/tournaments/bracket/route.ts"],
   ["tournament_group_members", "pot", "app/api/admin/tournaments/bracket/route.ts"],
   ["tournament_group_members", "draw_avg", "app/api/admin/tournaments/bracket/route.ts"],
+  // The group schedule import saves the field (and retries without it when the column is missing).
+  ["tournament_matches", "field_number", "lib/tournament/importGroupSchedule.ts"],
 ];
 /** Database functions the tournament code calls with rpc. */
 const RPC_FUNCTIONS = ["tournament_forget_matches", "tournament_sync_match", "tournament_sync_tournament"];
