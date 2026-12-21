@@ -2,6 +2,7 @@ import { revalidatePath } from "next/cache";
 import { NextResponse } from "next/server";
 import { requireAdminBearer } from "@/lib/admin/requireAdmin";
 import { getSupabaseAdmin } from "@/lib/server/runtimeClients";
+import { applyPasteRoster, previewPasteRoster } from "@/lib/tournament/pasteRosterServer";
 import { addPlayerToTeam, addTeamForCaptain, loadTeamsPanel, removePlayerFromTeam, searchPlayers } from "@/lib/tournament/adminTeamRoster";
 
 export const runtime = "nodejs";
@@ -10,7 +11,7 @@ export const runtime = "nodejs";
  * Admin-only team tools for /admin/tournament.
  *   GET  ?tournament_id=...            the teams and rosters ("First L." names only)
  *   GET  ?tournament_id=...&q=sam      find players by name or username
- *   POST { action: "add_team" | "add_player" | "remove_player", ... }
+ *   POST { action: "add_team" | "add_player" | "remove_player" | "paste_roster_preview" | "paste_roster_apply", ... }
  * Errors are plain sentences in `error`. A `code` is included for the page, never shown to the admin.
  */
 
@@ -49,10 +50,14 @@ export async function POST(req: Request) {
     r = await addPlayerToTeam(admin, { actorId: guard.userId, captainId: s("captain_id"), userId: s("user_id") });
   } else if (action === "remove_player") {
     r = await removePlayerFromTeam(admin, { actorId: guard.userId, captainId: s("captain_id"), userId: s("user_id") });
+  } else if (action === "paste_roster_preview") {
+    r = await previewPasteRoster(admin, { actorId: guard.userId, tournamentId: s("tournament_id"), text: body.text, picks: body.picks });
+  } else if (action === "paste_roster_apply") {
+    r = await applyPasteRoster(admin, { actorId: guard.userId, tournamentId: s("tournament_id"), text: body.text, picks: body.picks });
   } else {
     return NextResponse.json({ error: "That action is not known." }, { status: 400 });
   }
   if (!r.ok) return NextResponse.json({ error: r.error, code: r.code }, { status: r.status });
-  revalidatePath("/admin/tournament");
-  return NextResponse.json({ ok: true, ...r.data });
+  if (action !== "paste_roster_preview") revalidatePath("/admin/tournament");
+  return NextResponse.json({ ok: true, ...r.data }, { headers: { "Cache-Control": "no-store" } });
 }

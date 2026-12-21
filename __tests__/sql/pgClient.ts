@@ -33,6 +33,7 @@ class Q implements PromiseLike<{ data: unknown; error: Err }> {
   private where: string[] = [];
   private payload: Row | Row[] | null = null;
   private lim: number | null = null;
+  private off = 0;
   private ord: string | null = null;
   private one: "single" | "maybe" | null = null;
   private returning = false;
@@ -52,6 +53,8 @@ class Q implements PromiseLike<{ data: unknown; error: Err }> {
   is(c: string, v: unknown) { this.where.push(v === null ? `${ident(c)} is null` : `${ident(c)} is ${lit(v)}`); return this; }
   order(c: string, o?: { ascending?: boolean }) { this.ord = `${ident(c)} ${o?.ascending === false ? "desc" : "asc"}`; return this; }
   limit(n: number) { this.lim = n; return this; }
+  /** Like PostgREST: rows from a to b, both counted from 0 and both included. */
+  range(a: number, b: number) { this.off = a; this.lim = b - a + 1; return this; }
   single() { this.one = "single"; return this; }
   maybeSingle() { this.one = "maybe"; return this; }
 
@@ -59,7 +62,7 @@ class Q implements PromiseLike<{ data: unknown; error: Err }> {
     const w = this.where.length ? ` where ${this.where.join(" and ")}` : "";
     const t = `public.${ident(this.table)}`;
     if (this.mode === "select") {
-      return `select coalesce(json_agg(q), '[]'::json) from (select ${this.cols} from ${t}${w}${this.ord ? ` order by ${this.ord}` : ""}${this.lim != null ? ` limit ${this.lim}` : ""}) q`;
+      return `select coalesce(json_agg(q), '[]'::json) from (select ${this.cols} from ${t}${w}${this.ord ? ` order by ${this.ord}` : ""}${this.lim != null ? ` limit ${this.lim}` : ""}${this.off ? ` offset ${this.off}` : ""}) q`;
     }
     if (this.mode === "insert") {
       const rows = Array.isArray(this.payload) ? this.payload : [this.payload as Row];
