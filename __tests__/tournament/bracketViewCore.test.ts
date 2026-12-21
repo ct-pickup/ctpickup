@@ -2,9 +2,15 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   avgText,
+  clockText,
+  fieldText,
+  gamesForTeam,
   hasLiveMatch,
   knockoutRounds,
+  nextGame,
+  orderedStandings,
   parseBracketPayload,
+  playoffTeamIds,
   penaltyText,
   scheduledText,
   scoreText,
@@ -36,6 +42,7 @@ const match = (o: Partial<BracketMatch> & { id: string }): BracketMatch => ({
   completed_at: null,
   status: "scheduled",
   won_on_penalties: false,
+  field_number: null,
   ...o,
 });
 
@@ -214,5 +221,59 @@ describe("the admin screen", () => {
   it("shows won on penalties and can start a match", () => {
     expect(admin).toMatch(/won on penalties/);
     expect(admin).toMatch(/postBracket\("start_match"/);
+  });
+});
+
+describe("my games, table order and the playoff tag", () => {
+  const T = Object.fromEntries(["A", "B", "C"].map((id) => [id, team(id, { team_name: `Team ${id}` })]));
+  const g = (id: string, a: string, b: string, at: string, f: number | null, extra: Partial<BracketMatch> = {}) =>
+    match({ id, stage: "group", group_name: "A", team_a_id: a, team_b_id: b, scheduled_at: `2026-12-22T${at}:00-05:00`, field_number: f, ...extra });
+
+  it("reads the field and the table place, and ignores them from an older server", () => {
+    const p = parseBracketPayload({
+      teams: [],
+      matches: [{ id: "m", stage: "group", field_number: 3 }, { id: "n", stage: "group" }, { id: "o", stage: "group", field_number: 0 }],
+      standings: [{ id: "s1", team_id: "A", rank: 2, note: "Level on points. Settled by goals scored." }, { id: "s2", team_id: "B" }],
+    })!;
+    expect(p.matches.map((m) => m.field_number)).toEqual([3, null, null]);
+    expect(p.standings.map((x) => x.rank)).toEqual([2, null]);
+    expect(p.standings[0]!.note).toBe("Level on points. Settled by goals scored.");
+  });
+
+  it("formats clock and field", () => {
+    expect(clockText("2026-12-22T10:10:00-05:00")).toBe("10:10 AM");
+    expect(clockText(null)).toBeNull();
+    expect(fieldText({ field_number: 3 })).toBe("Field 3");
+    expect(fieldText({ field_number: null })).toBeNull();
+  });
+
+  it("orders the table by the server's place when every row has one, else by points, goal difference, goals", () => {
+    const rows = [
+      { id: "x", rank: 2, points: 9, goal_difference: 5, goals_for: 9 },
+      { id: "y", rank: 1, points: 9, goal_difference: 1, goals_for: 3 },
+    ];
+    expect(orderedStandings(rows).map((r) => r.id)).toEqual(["y", "x"]);
+    expect(orderedStandings(rows.map((r) => ({ ...r, rank: null }))).map((r) => r.id)).toEqual(["x", "y"]);
+  });
+
+  it("lists one team's games in play order with its own score first, and finds the next one", () => {
+    const ms = [
+      g("late", "A", "C", "10:30", 2),
+      g("first", "B", "A", "10:00", 1, { status: "final", score_a: 1, score_b: 3, winner_id: "A", completed_at: "x" }),
+      g("other", "B", "C", "10:00", 2),
+    ];
+    const games = gamesForTeam(ms, T, "A");
+    expect(games.map((x) => x.match.id)).toEqual(["first", "late"]);
+    expect(games[0]).toMatchObject({ opponent: "Team B", own: 3, opp: 1, result: "W" });
+    expect(nextGame(games)?.match.id).toBe("late");
+    expect(nextGame(games.slice(0, 1))).toBeNull();
+  });
+
+  it("tags teams that are already in the knockout", () => {
+    const ids = playoffTeamIds(
+      [g("grp", "A", "B", "10:00", 1), match({ id: "q", stage: "qf", team_a_id: "B", team_b_id: "C" })],
+      [{ id: "s", stage: "sf", slot: 0, team_a_id: "A", team_b_id: null, label_a: null, label_b: "Winner", is_bye: false }],
+    );
+    expect([...ids].sort()).toEqual(["A", "B", "C"]);
   });
 });

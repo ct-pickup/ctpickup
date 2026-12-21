@@ -30,6 +30,8 @@ export type BracketMatch = {
   completed_at: string | null;
   status: MatchStatus;
   won_on_penalties: boolean;
+  /** The field it is played on. Null from an older server or a schedule with no fields. */
+  field_number: number | null;
 };
 
 export type BracketStanding = {
@@ -43,6 +45,9 @@ export type BracketStanding = {
   goals_against: number;
   goal_difference: number;
   points: number;
+  /** Place in the table under the tournament's own tiebreaker, and a plain note when a tiebreaker settled it. Null from an older server. */
+  rank: number | null;
+  note: string | null;
 };
 
 export type BracketSlot = {
@@ -116,7 +121,8 @@ function parseMatch(x: unknown): BracketMatch | null {
     typeof r.won_on_penalties === "boolean"
       ? r.won_on_penalties
       : isKnockout(base.stage) && status === "final" && base.winner_id != null && base.score_a != null && base.score_a === base.score_b;
-  return { ...base, status, won_on_penalties: penalties };
+  const field = num(r.field_number);
+  return { ...base, status, won_on_penalties: penalties, field_number: field != null && field > 0 ? Math.trunc(field) : null };
 }
 
 export function parseBracketPayload(json: unknown): BracketPayload | null {
@@ -155,6 +161,8 @@ export function parseBracketPayload(json: unknown): BracketPayload | null {
       goals_against: int(r.goals_against),
       goal_difference: int(r.goal_difference),
       points: int(r.points),
+      rank: num(r.rank) != null && (num(r.rank) as number) > 0 ? int(r.rank) : null,
+      note: str(r.note),
     });
   }
 
@@ -280,4 +288,84 @@ export function scheduledText(iso: string | null | undefined): string | null {
   } catch {
     return null;
   }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// My games, the table order and the playoff tag
+// ---------------------------------------------------------------------------------------------------------------------------
+
+/** "10:10 AM" in Eastern, or null. */
+export function clockText(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return null;
+    return d.toLocaleString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
+  } catch {
+    return null;
+  }
+}
+
+/** "Field 3", or null when the match has no field. */
+export function fieldText(m: Pick<BracketMatch, "field_number">): string | null {
+  return m.field_number ? `Field ${m.field_number}` : null;
+}
+
+/** A group table in the server's order when every row has a place; otherwise points, goal difference, goals for (the order the app always used). */
+export function orderedStandings<T extends Pick<BracketStanding, "rank" | "points" | "goal_difference" | "goals_for">>(rows: readonly T[]): T[] {
+  const all = rows.length > 0 && rows.every((r) => r.rank != null);
+  return [...rows].sort((a, b) =>
+    all ? (a.rank as number) - (b.rank as number) : b.points - a.points || b.goal_difference - a.goal_difference || b.goals_for - a.goals_for,
+  );
+}
+
+/** Teams already in the knockout (a real match or a waiting slot), so the table can tag them. */
+export function playoffTeamIds(matches: readonly BracketMatch[], upcoming: readonly BracketSlot[]): Set<string> {
+  const ids = new Set<string>();
+  for (const m of matches) {
+    if (!isKnockout(m.stage)) continue;
+    if (m.team_a_id) ids.add(m.team_a_id);
+    if (m.team_b_id) ids.add(m.team_b_id);
+  }
+  for (const s of upcoming) {
+    if (s.team_a_id) ids.add(s.team_a_id);
+    if (s.team_b_id) ids.add(s.team_b_id);
+  }
+  return ids;
+}
+
+export type TeamGame = {
+  match: BracketMatch;
+  opponent: string;
+  own: number | null;
+  opp: number | null;
+  result: "W" | "D" | "L" | null;
+};
+
+const timeOf = (m: BracketMatch) => (m.scheduled_at ? Date.parse(m.scheduled_at) : Number.POSITIVE_INFINITY);
+
+/** Every match one team plays, in play order, with the opponent's name and the result from this team's side. */
+export function gamesForTeam(matches: readonly BracketMatch[], teams: Record<string, BracketTeam | undefined>, teamId: string): TeamGame[] {
+  return matches
+    .filter((m) => !m.is_bye && (m.team_a_id === teamId || m.team_b_id === teamId))
+    .sort((a, b) => timeOf(a) - timeOf(b) || (a.field_number ?? 99) - (b.field_number ?? 99) || a.match_number - b.match_number)
+    .map((m) => {
+      const isA = m.team_a_id === teamId;
+      const oppId = isA ? m.team_b_id : m.team_a_id;
+      const own = isA ? m.score_a : m.score_b;
+      const opp = isA ? m.score_b : m.score_a;
+      let result: TeamGame["result"] = null;
+      if (m.status === "final" && own != null && opp != null) {
+        if (own > opp) result = "W";
+        else if (own < opp) result = "L";
+        else if (m.won_on_penalties && m.winner_id) result = m.winner_id === teamId ? "W" : "L";
+        else result = "D";
+      }
+      return { match: m, opponent: teamName(teams, oppId, "To be decided"), own, opp, result };
+    });
+}
+
+/** The game to show first: one being played now, else the first not yet played. Null when every game is done. */
+export function nextGame(games: readonly TeamGame[]): TeamGame | null {
+  return games.find((g) => g.match.status === "in_progress") ?? games.find((g) => g.match.status === "scheduled") ?? null;
 }

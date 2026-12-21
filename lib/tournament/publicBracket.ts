@@ -4,6 +4,8 @@ import { matchStatus, upcomingSlots, wonOnPenalties, type BracketMatch, type Mat
 import { publicPersonName } from "@/lib/tournament/displayNames";
 import { PAID_OR_READY_CAPTAIN_STATUSES } from "@/lib/tournament/outdoorTournamentConstants";
 import { seedTeams, type SeededTeam } from "@/lib/tournament/seeding";
+import { rankedStandings } from "@/lib/tournament/rankedStandings";
+import { loadTiebreakRule } from "@/lib/tournament/tiebreakSetting";
 
 /**
  * The player-facing bracket. Every object is built field by field from an allow-list, never spread from a database row, so a
@@ -73,10 +75,17 @@ export type PublicSlot = {
   is_bye: boolean;
 };
 
+/**
+ * Additive fields for the newer app and the web page (an older app ignores them): the field a match is played on, and each table row's
+ * place under the tournament's tiebreaker with a plain note when a tiebreaker settled it.
+ */
+export type PublicMatchExtra = PublicMatch & { field_number: number | null };
+export type PublicStandingExtra = PublicStanding & { rank: number | null; note: string | null };
+
 export type PublicBracket = {
   teams: PublicTeam[];
-  matches: PublicMatch[];
-  standings: PublicStanding[];
+  matches: PublicMatchExtra[];
+  standings: PublicStandingExtra[];
   upcoming: PublicSlot[];
   top_scorers: { scorer_name: string; goals: number; rank: number }[];
 };
@@ -218,7 +227,13 @@ export function buildPublicBracket(input: PublicBracketInput): PublicBracket {
     .slice(0, 20)
     .map((s, i) => ({ scorer_name: s.scorer_name, goals: s.goals, rank: i + 1 }));
 
-  return { teams, matches, standings: input.standings.map(publicStanding), upcoming, top_scorers };
+  return {
+    teams,
+    matches: matches.map((m, i) => ({ ...m, field_number: intOrNull(input.matches[i]?.field_number) })),
+    standings: input.standings.map((r) => ({ ...publicStanding(r), rank: null, note: null })),
+    upcoming,
+    top_scorers,
+  };
 }
 
 type DbResult<T> = { data: T | null; error: { message: string } | null };
@@ -303,17 +318,29 @@ export async function loadPublicBracket(
     if (name) counts.set(name, (counts.get(name) ?? 0) + 1);
   }
 
-  return {
-    ok: true,
-    bracket: buildPublicBracket({
-      captains,
-      matches: matchesRes.data ?? [],
-      standings: standingsRes.data ?? [],
-      rosters,
-      seeds,
-      drawn,
-      rosterCounts,
-      topScorers: [...counts.entries()].map(([scorer_name, goals]) => ({ scorer_name, goals })),
-    }),
-  };
+  const bracket = buildPublicBracket({
+    captains,
+    matches: matchesRes.data ?? [],
+    standings: standingsRes.data ?? [],
+    rosters,
+    seeds,
+    drawn,
+    rosterCounts,
+    topScorers: [...counts.entries()].map(([scorer_name, goals]) => ({ scorer_name, goals })),
+  });
+
+  // The table's place under the tournament's own tiebreaker (Frost Cup order for Frost Cup). Failing here must never hide the bracket.
+  try {
+    const tb = await loadTiebreakRule(admin, tournamentId);
+    const ranked = rankedStandings(tb.rule, standingsRes.data ?? [], matchesRes.data ?? []);
+    const byKey = new Map(ranked.map((r) => [`${r.group_id}|${r.team_id}`, r]));
+    bracket.standings = bracket.standings.map((row) => {
+      const r = byKey.get(`${row.group_id}|${row.team_id}`);
+      return r ? { ...row, rank: r.rank, note: r.note } : row;
+    });
+  } catch {
+    /* leave rank and note empty: the app sorts for itself */
+  }
+
+  return { ok: true, bracket };
 }

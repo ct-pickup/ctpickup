@@ -196,11 +196,11 @@ describe("the player bracket response never carries private fields", () => {
     const body = await (await get()).json();
     const g1 = body.matches.find((x: { id: string }) => x.id === "g1");
     expect(Object.keys(g1).sort()).toEqual(
-      ["completed_at", "group_name", "id", "is_bye", "match_number", "scheduled_at", "score_a", "score_b", "stage", "started_at", "status", "team_a_id", "team_b_id", "winner_id", "won_on_penalties"].sort(),
+      ["completed_at", "field_number", "group_name", "id", "is_bye", "match_number", "scheduled_at", "score_a", "score_b", "stage", "started_at", "status", "team_a_id", "team_b_id", "winner_id", "won_on_penalties"].sort(),
     );
     expect(g1).toMatchObject({ status: "final", won_on_penalties: false });
     expect(Object.keys(body.standings[0]).sort()).toEqual(
-      ["draws", "goal_difference", "goals_against", "goals_for", "group_id", "id", "losses", "points", "team_id", "wins"].sort(),
+      ["draws", "goal_difference", "goals_against", "goals_for", "group_id", "id", "losses", "note", "points", "rank", "team_id", "wins"].sort(),
     );
     expect(body.matches.find((x: { id: string }) => x.id === "sf1")).toMatchObject({ status: "scheduled" });
   });
