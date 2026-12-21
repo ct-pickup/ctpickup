@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { LiveBoard, LiveMatch, LiveStandingRow } from "@/lib/tournament/liveBoard";
 import { anyLive, bracketRounds, gamesForTeam, nextGame, playoffTeamIds, slotsByTime, teamNames, type TeamGame } from "@/lib/tournament/liveView";
 import { easternClock } from "@/lib/tournament/scoringUi";
+import { liveSignInHref } from "@/lib/tournament/mvpWeb";
+import MvpVote, { LiveAuthContext, useLiveToken } from "./MvpVote";
 
 /**
  * The public live page for a tournament. No login: the link is the key. It re-reads the board every 15 seconds while the page is open and
@@ -12,7 +14,7 @@ import { easternClock } from "@/lib/tournament/scoringUi";
 
 type Tab = "games" | "standings" | "bracket" | "scorers";
 const TABS: { key: Tab; label: string }[] = [
-  { key: "games", label: "Games" },
+  { key: "games", label: "My Games" },
   { key: "standings", label: "Standings" },
   { key: "bracket", label: "Bracket" },
   { key: "scorers", label: "Scorers" },
@@ -78,7 +80,8 @@ function GameRow({ g, highlight }: { g: TeamGame; highlight: boolean }) {
   const m = g.match;
   const tone = g.result === "W" ? "text-ink" : "text-muted";
   return (
-    <li className={`${card} flex items-center gap-3 p-3 ${highlight ? "border-pitch" : ""}`}>
+    <li className={`${card} p-3 ${highlight ? "border-pitch" : ""}`}>
+      <div className="flex items-center gap-3">
       <div className="w-16 shrink-0">
         <div className="font-serif text-h3 font-bold text-ink">{easternClock(m.scheduled_at) || "TBA"}</div>
         {g.status === "in_progress" ? <LiveTag /> : null}
@@ -94,6 +97,8 @@ function GameRow({ g, highlight }: { g: TeamGame; highlight: boolean }) {
         </span>
       ) : null}
       <FieldDot n={m.field_number} />
+      </div>
+      <MvpVote match={m} />
     </li>
   );
 }
@@ -128,7 +133,8 @@ function AllGames({ board }: { board: LiveBoard }) {
           <h3 className="font-serif text-h3 font-bold text-ink">{easternClock(s.at) || "Time to be announced"}</h3>
           <ul className="space-y-2">
             {s.matches.map((m: LiveMatch) => (
-              <li key={m.id} className={`${card} flex items-center gap-3 p-3`}>
+              <li key={m.id} className={`${card} p-3`}>
+                <div className="flex items-center gap-3">
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center justify-between gap-2 text-body font-semibold text-ink">
                     <span className="truncate">{(m.team_a_id && names.get(m.team_a_id)) || "To be decided"}</span>
@@ -141,6 +147,8 @@ function AllGames({ board }: { board: LiveBoard }) {
                 </div>
                 {m.status === "in_progress" ? <LiveTag /> : null}
                 <FieldDot n={m.field_number} />
+                </div>
+                <MvpVote match={m} />
               </li>
             ))}
           </ul>
@@ -304,6 +312,7 @@ function BracketTab({ board }: { board: LiveBoard }) {
                   <div className={`flex items-center justify-between text-body text-ink ${aWon ? "font-bold" : "font-semibold"}`}><span className="truncate">{line(m.team_a_id, null)}</span><span>{m.score_a ?? ""}</span></div>
                   <div className={`flex items-center justify-between text-body text-ink ${bWon ? "font-bold" : "font-semibold"}`}><span className="truncate">{line(m.team_b_id, null)}</span><span>{m.score_b ?? ""}</span></div>
                   {m.won_on_penalties ? <p className="mt-1 text-small text-muted">Won on penalties</p> : null}
+                  <MvpVote match={m} />
                 </li>
               );
             })}
@@ -333,6 +342,7 @@ function ScorersTab({ board }: { board: LiveBoard }) {
 }
 
 export default function LiveClient({ id }: { id: string }) {
+  const token = useLiveToken();
   const [board, setBoard] = useState<LiveBoard | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [stale, setStale] = useState(false);
@@ -386,7 +396,9 @@ export default function LiveClient({ id }: { id: string }) {
   }
 
   const live = anyLive(board.matches);
+  const anyScored = board.matches.some((m) => !m.is_bye && m.team_b_id && m.score_a !== null && m.score_b !== null);
   return (
+    <LiveAuthContext.Provider value={token}>
     <main className="mx-auto max-w-md space-y-4 px-4 py-6 pb-24">
       <header className="space-y-1">
         <div className="flex items-start justify-between gap-3">
@@ -410,6 +422,12 @@ export default function LiveClient({ id }: { id: string }) {
         ))}
       </nav>
 
+      {token === null && anyScored ? (
+        <p className="rounded-card border border-line bg-overlay-subtle p-3 text-small text-ink">
+          Captains and players: <a href={liveSignInHref(id)} className="font-semibold underline">sign in</a> to vote for match MVP after your game.
+        </p>
+      ) : null}
+
       {stale ? <p className="rounded-card border border-warning bg-card p-3 text-small text-ink">Could not refresh just now. Showing the last update.</p> : null}
 
       {tab === "games" ? <GamesTab id={id} board={board} /> : null}
@@ -419,5 +437,6 @@ export default function LiveClient({ id }: { id: string }) {
 
       <p className="pt-2 text-center text-[11px] text-muted">Updates every few seconds. Times are Eastern.</p>
     </main>
+    </LiveAuthContext.Provider>
   );
 }
