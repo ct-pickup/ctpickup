@@ -32,6 +32,7 @@ import {
 import { useFocusEffect, useLocalSearchParams, useNavigation } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import FontAwesome from "@expo/vector-icons/FontAwesome";
+import * as WebBrowser from "expo-web-browser";
 import { headline, themeColor, useThemedStyles } from "@/theme";
 import {
   ActivityIndicator,
@@ -491,6 +492,20 @@ export default function TournamentBracketViewScreen() {
         ))}
       </View>
 
+      {siteOrigin() ? (
+        <Pressable
+          onPress={() => void WebBrowser.openBrowserAsync(`${siteOrigin()}/live/${encodeURIComponent(tournamentId)}`)}
+          style={({ pressed }) => [styles.liveLink, pressed && { opacity: 0.85 }]}
+          accessibilityRole="link"
+          accessibilityLabel="Open the live page with your team's games, times and fields"
+        >
+          <Text style={styles.liveLinkText} numberOfLines={1}>
+            Your games, times and fields: open live page
+          </Text>
+          <FontAwesome name="external-link" size={13} color={themeColor().pitchText} />
+        </Pressable>
+      ) : null}
+
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={styles.content}
@@ -745,6 +760,21 @@ function make_styles() {
     alignItems: "center",
     justifyContent: "center",
   },
+  liveLink: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    marginHorizontal: 12,
+    marginTop: 8,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: themeColor().line,
+    backgroundColor: themeColor().overlaySubtle,
+  },
+  liveLinkText: { color: themeColor().pitchText, fontSize: 13, fontFamily: "Inter_700Bold", fontWeight: "700" },
   tabActive: {
     backgroundColor: themeColor().pitchPanel,
     borderColor: themeColor().pitchText,
