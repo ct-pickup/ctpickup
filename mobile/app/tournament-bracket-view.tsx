@@ -12,9 +12,15 @@ import { LiveTag } from "@/components/tournament/LiveTag";
 import { MOTION } from "@/lib/motion";
 import {
   avgText,
+  clockText,
+  fieldText,
+  gamesForTeam,
   hasLiveMatch,
   knockoutRounds,
+  nextGame,
+  orderedStandings,
   parseBracketPayload,
+  playoffTeamIds,
   penaltyText,
   scheduledText,
   scoreText,
@@ -33,6 +39,7 @@ import { useFocusEffect, useLocalSearchParams, useNavigation } from "expo-router
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import FontAwesome from "@expo/vector-icons/FontAwesome";
 import * as WebBrowser from "expo-web-browser";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { headline, themeColor, useThemedStyles } from "@/theme";
 import {
   ActivityIndicator,
@@ -56,11 +63,12 @@ type MvpMatchInfo = {
   eligible_players: string[];
 };
 
-type TabId = "standings" | "bracket" | "scorers";
+type TabId = "games" | "standings" | "bracket" | "scorers";
 
 /** How often the screen asks for fresh results while it is on screen. Realtime updates arrive sooner when they work. */
 const POLL_MS = 10_000;
 
+const STAGE_TITLE_SINGLE: Record<string, string> = { qf: "Quarter-final", sf: "Semi-final", final: "Final" };
 const EMPTY: BracketPayload = { teams: [], matches: [], standings: [], upcoming: [], top_scorers: [] };
 
 function matchIsMvpVotable(m: BracketMatch): boolean {
@@ -135,6 +143,8 @@ export default function TournamentBracketViewScreen() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [tab, setTab] = useState<TabId>("standings");
+  const [myTeamId, setMyTeamId] = useState<string | null>(null);
+  const autoTab = useRef(false);
   const [mvpByMatchId, setMvpByMatchId] = useState<Record<string, MvpMatchInfo>>({});
   const [mvpModalMatchId, setMvpModalMatchId] = useState<string | null>(null);
   const [mvpSelectedName, setMvpSelectedName] = useState<string | null>(null);
@@ -152,6 +162,32 @@ export default function TournamentBracketViewScreen() {
     return map;
   }, [teams]);
   const tabPill = useSelectionPill<TabId>(tab);
+
+  // The team this phone picked on My Games, remembered per tournament.
+  const myTeamKey = `ct:my-team:${tournamentId}`;
+  useEffect(() => {
+    if (!tournamentId) return;
+    void AsyncStorage.getItem(myTeamKey)
+      .then((v) => setMyTeamId(v || null))
+      .catch(() => {});
+  }, [tournamentId, myTeamKey]);
+  const pickTeam = useCallback(
+    (id: string | null) => {
+      setMyTeamId(id);
+      void (id ? AsyncStorage.setItem(myTeamKey, id) : AsyncStorage.removeItem(myTeamKey)).catch(() => {});
+    },
+    [myTeamKey],
+  );
+  const myTeam = myTeamId ? teamMap[myTeamId] ?? null : null;
+  const myGames = useMemo(() => (myTeam ? gamesForTeam(matches, teamMap, myTeam.id) : []), [matches, teamMap, myTeam]);
+  const myNext = useMemo(() => nextGame(myGames), [myGames]);
+  const inPlayoffs = useMemo(() => playoffTeamIds(matches, upcoming), [matches, upcoming]);
+  // Once, when the first results arrive and games have times, open on My Games (a tournament with no schedule stays on Standings).
+  useEffect(() => {
+    if (autoTab.current || !data) return;
+    autoTab.current = true;
+    if (data.matches.some((m) => m.stage === "group" && m.scheduled_at)) setTab("games");
+  }, [data]);
 
   // Refresh only while this screen is the one being looked at: focused, and the app in the foreground.
   const [focused, setFocused] = useState(false);
@@ -375,7 +411,7 @@ export default function TournamentBracketViewScreen() {
     const votable = matchIsMvpVotable(match);
     const top = mvp?.tallies?.length ? topMvpDisplay(mvp.tallies) : null;
     const side = winnerSide(match);
-    const when = match.status === "scheduled" ? scheduledText(match.scheduled_at) : null;
+    const when = match.status === "scheduled" ? [scheduledText(match.scheduled_at), fieldText(match)].filter(Boolean).join(" · ") || null : fieldText(match);
     const pens = penaltyText(match, teamMap);
     const openVote = () => {
       if (!mvp?.can_vote || !mvp.eligible_players.length) return;
@@ -468,9 +504,10 @@ export default function TournamentBracketViewScreen() {
         <SelectionPill style={tabPill.pillStyle} />
         {(
           [
+            ["games", "My Games"],
             ["standings", "Standings"],
             ["bracket", "Bracket"],
-            ["scorers", "Top Scorers"],
+            ["scorers", "Scorers"],
           ] as const
         ).map(([id, label]) => (
           <Pressable
@@ -513,6 +550,80 @@ export default function TournamentBracketViewScreen() {
       >
         {loadError ? <Text style={styles.err}>{loadError}</Text> : null}
 
+        {tab === "games" ? (
+          <>
+            {loading ? <ActivityIndicator color={themeColor().pitchText} style={{ marginVertical: 24 }} /> : null}
+            <View style={styles.titleRow}>
+              <Text style={styles.title} numberOfLines={1}>
+                {myTeam ? myTeam.team_name : "My games"}
+              </Text>
+              {data && !loadError ? <LiveTag pulsing={anyLive} /> : null}
+            </View>
+            {myTeam ? (
+              <>
+                <View style={styles.gamesSubRow}>
+                  <Text style={styles.gamesSub}>
+                    {myGames.length} {myGames.length === 1 ? "game" : "games"} so far
+                  </Text>
+                  <Pressable onPress={() => pickTeam(null)} style={({ pressed }) => [styles.changeTeam, pressed && { opacity: 0.85 }]} accessibilityRole="button" accessibilityLabel="Change team">
+                    <Text style={styles.changeTeamText}>Change team</Text>
+                  </Pressable>
+                </View>
+                {myNext ? (
+                  <View style={styles.nextCard}>
+                    <Text style={styles.nextLabel}>{myNext.match.status === "in_progress" ? "Playing now" : "Next up"}</Text>
+                    <Text style={styles.nextText}>
+                      {[clockText(myNext.match.scheduled_at), fieldText(myNext.match)].filter(Boolean).join(" · ") || "Time to be announced"}
+                    </Text>
+                    <Text style={styles.nextOpp}>vs {myNext.opponent}</Text>
+                  </View>
+                ) : myGames.length ? (
+                  <Text style={styles.muted}>All your games so far are done. Check the Bracket tab for what is next.</Text>
+                ) : null}
+                {myGames.length === 0 && !loading ? <Text style={styles.muted}>No games are scheduled for your team yet.</Text> : null}
+                {myGames.map((g) => (
+                  <View key={g.match.id} style={[styles.gameRow, myNext?.match.id === g.match.id && styles.gameRowNext]}>
+                    <View style={styles.gameTime}>
+                      <Text style={styles.gameClock}>{clockText(g.match.scheduled_at) ?? "TBA"}</Text>
+                      {fieldText(g.match) ? <Text style={styles.gameField}>{fieldText(g.match)}</Text> : null}
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.gameVs}>{g.match.stage === "group" ? "vs" : `${STAGE_TITLE_SINGLE[g.match.stage] ?? "Knockout"} vs`}</Text>
+                      <Text style={styles.gameOpp} numberOfLines={1}>
+                        {g.opponent}
+                      </Text>
+                    </View>
+                    {g.match.status === "in_progress" ? <LiveTag pulsing /> : null}
+                    {g.own != null && g.opp != null ? (
+                      <View style={{ alignItems: "flex-end" }}>
+                        <Text style={styles.gameScore}>
+                          {g.own} - {g.opp}
+                        </Text>
+                        {g.result ? <Text style={styles.gameResult}>{g.result === "W" ? "Win" : g.result === "L" ? "Loss" : "Draw"}</Text> : null}
+                      </View>
+                    ) : null}
+                  </View>
+                ))}
+              </>
+            ) : (
+              <>
+                <Text style={styles.sub}>Pick your team to see your games, times and fields.</Text>
+                {teams.length === 0 && !loading ? <Text style={styles.muted}>Teams will appear once the tournament is set up.</Text> : null}
+                {[...teams]
+                  .sort((a, b) => a.team_name.localeCompare(b.team_name))
+                  .map((t) => (
+                    <Pressable key={t.id} onPress={() => pickTeam(t.id)} style={({ pressed }) => [styles.pickRow, pressed && { opacity: 0.85 }]} accessibilityRole="button" accessibilityLabel={`Pick ${t.team_name}`}>
+                      <Text style={styles.pickName} numberOfLines={1}>
+                        {t.team_name}
+                      </Text>
+                      <FontAwesome name="chevron-right" size={13} color={themeColor().muted} />
+                    </Pressable>
+                  ))}
+              </>
+            )}
+          </>
+        ) : null}
+
         {tab === "standings" ? (
           <>
             {loading ? <ActivityIndicator color={themeColor().pitchText} style={{ marginVertical: 24 }} /> : null}
@@ -554,13 +665,8 @@ export default function TournamentBracketViewScreen() {
                     (m) => m.group_name === gName && (m.team_a_id === s.team_id || m.team_b_id === s.team_id),
                   );
                   return !!gMatch;
-                })
-                .sort(
-                  (a, b) =>
-                    b.points - a.points ||
-                    b.goal_difference - a.goal_difference ||
-                    b.goals_for - a.goals_for,
-                );
+                });
+              const ordered = orderedStandings(gStandings);
               return (
                 <View key={String(gName)} style={styles.section}>
                   <Text style={styles.sectionTitle}>Group {gName}</Text>
@@ -574,10 +680,12 @@ export default function TournamentBracketViewScreen() {
                     <Text style={styles.standingsCell}>GD</Text>
                     <Text style={styles.standingsCell}>Pts</Text>
                   </View>
-                  {gStandings.map((s, i) => (
-                    <View key={s.id} style={[styles.standingsRow, i < 2 && styles.standingsRowQualify]}>
+                  {ordered.map((s, i) => (
+                    <View key={s.id}>
+                    <View style={[styles.standingsRow, (inPlayoffs.size ? inPlayoffs.has(s.team_id) : i < 2) && styles.standingsRowQualify]}>
                       <Text style={[styles.standingsCell, styles.standingsCellName, { flex: 3 }]} numberOfLines={1}>
-                        {teamMap[s.team_id]?.team_name || s.team_id.slice(0, 6)}
+                        {i + 1}. {teamMap[s.team_id]?.team_name || s.team_id.slice(0, 6)}
+                        {inPlayoffs.has(s.team_id) ? "  (Playoffs)" : ""}
                       </Text>
                       <Text style={styles.standingsCell}>{s.wins}</Text>
                       <Text style={styles.standingsCell}>{s.draws}</Text>
@@ -586,6 +694,8 @@ export default function TournamentBracketViewScreen() {
                       <Text style={styles.standingsCell}>{s.goals_against}</Text>
                       <Text style={styles.standingsCell}>{s.goal_difference}</Text>
                       <Text style={[styles.standingsCell, styles.standingsPts]}>{s.points}</Text>
+                    </View>
+                    {s.note ? <Text style={styles.standingsNote}>{s.note}</Text> : null}
                     </View>
                   ))}
                 </View>
@@ -760,6 +870,26 @@ function make_styles() {
     alignItems: "center",
     justifyContent: "center",
   },
+  gamesSubRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 4, marginBottom: 12 },
+  gamesSub: { color: themeColor().muted, fontSize: 13, fontFamily: "Inter_400Regular" },
+  changeTeam: { paddingVertical: 6, paddingHorizontal: 12, borderRadius: 999, borderWidth: 1, borderColor: themeColor().line, backgroundColor: themeColor().overlaySubtle },
+  changeTeamText: { color: themeColor().text, fontSize: 12, fontFamily: "Inter_700Bold", fontWeight: "700" },
+  nextCard: { borderRadius: 14, borderWidth: 1, borderColor: themeColor().pitchText, backgroundColor: themeColor().overlaySubtle, padding: 14, marginBottom: 12 },
+  nextLabel: { color: themeColor().pitchText, fontSize: 12, fontFamily: "Inter_700Bold", fontWeight: "700", textTransform: "uppercase" },
+  nextText: { color: themeColor().text, fontSize: 20, marginTop: 4, ...headline },
+  nextOpp: { color: themeColor().text, fontSize: 16, marginTop: 2, fontFamily: "Inter_700Bold", fontWeight: "700" },
+  gameRow: { flexDirection: "row", alignItems: "center", gap: 12, padding: 12, marginBottom: 8, borderRadius: 14, borderWidth: 1, borderColor: themeColor().line, backgroundColor: themeColor().overlaySubtle },
+  gameRowNext: { borderColor: themeColor().pitchText },
+  gameTime: { width: 72 },
+  gameClock: { color: themeColor().text, fontSize: 16, ...headline },
+  gameField: { color: themeColor().muted, fontSize: 12, fontFamily: "Inter_700Bold", fontWeight: "700", marginTop: 2 },
+  gameVs: { color: themeColor().muted, fontSize: 12, fontFamily: "Inter_400Regular" },
+  gameOpp: { color: themeColor().text, fontSize: 16, fontFamily: "Inter_700Bold", fontWeight: "700" },
+  gameScore: { color: themeColor().text, fontSize: 18, ...headline },
+  gameResult: { color: themeColor().muted, fontSize: 12, fontFamily: "Inter_700Bold", fontWeight: "700" },
+  pickRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 14, paddingHorizontal: 14, marginBottom: 8, borderRadius: 14, borderWidth: 1, borderColor: themeColor().line, backgroundColor: themeColor().overlaySubtle },
+  pickName: { flex: 1, color: themeColor().text, fontSize: 16, fontFamily: "Inter_700Bold", fontWeight: "700" },
+  standingsNote: { color: themeColor().muted, fontSize: 11, fontFamily: "Inter_400Regular", paddingHorizontal: 8, paddingBottom: 6 },
   liveLink: {
     flexDirection: "row",
     alignItems: "center",
