@@ -1,14 +1,14 @@
 import * as Sentry from "@sentry/nextjs";
 import { NextResponse } from "next/server";
-import { sendPushToUsers } from "@/lib/push/sendExpoPush";
 import { notifyBracketLive } from "@/lib/tournament/bracketLivePush";
 import { getSupabaseAdmin } from "@/lib/server/runtimeClients";
 import { fullPersonName } from "@/lib/tournament/displayNames";
 import { isMissingColumn } from "@/lib/tournament/paymentConfig";
 import { PAID_OR_READY_CAPTAIN_STATUSES } from "@/lib/tournament/outdoorTournamentConstants";
-import { logMatchScore, startMatch } from "@/lib/tournament/logScore";
+import { startMatch } from "@/lib/tournament/logScore";
+import { auditAdminScore, recordOfficialScore } from "@/lib/tournament/officialScore";
 import { recalculateOutdoorGroupStandings } from "@/lib/tournament/recalculateOutdoorGroupStandings";
-import { forgetMatchRecords, loadMatchRatings, loadRatingOptions, rateScoredMatch, setRatingOptions } from "@/lib/tournament/ratedTournament";
+import { forgetMatchRecords, loadMatchRatings, loadRatingOptions, setRatingOptions } from "@/lib/tournament/ratedTournament";
 import { ratingOptionsView } from "@/shared/ratedTournament";
 import { loadExactRatings } from "@/lib/ratings/exactRatings";
 import { seedTeams } from "@/lib/tournament/seeding";
@@ -470,80 +470,29 @@ export async function POST(req: Request) {
     const { match_id, score_a, score_b, goals, winner_id, confirm_reset } = body;
     if (!match_id) return NextResponse.json({ error: "match_id required" }, { status: 400 });
 
-    // One action: score, winner, completed_at, group standings, and the winner moving into the next knockout match.
-    const logged = await logMatchScore(admin, {
-      tournament_id: String(tournament_id),
-      match_id: String(match_id),
-      score_a,
-      score_b,
-      winner_id,
+    // The same function the team score reports use: score, goals, standings, advance, MVP push, rating.
+    const done = await recordOfficialScore(admin, {
+      tournamentId: String(tournament_id),
+      matchId: String(match_id),
+      scoreA: score_a,
+      scoreB: score_b,
+      winnerId: winner_id,
       goals: Array.isArray(goals) ? goals : [],
-      confirm_reset: confirm_reset === true,
-      beforeApply: (ids) => forgetMatchRecords(admin, String(tournament_id), ids),
+      confirmReset: confirm_reset === true,
+      actorId: u.data.user.id,
     });
-    if (!logged.ok) {
-      return NextResponse.json({ error: logged.error, code: logged.code, affected: logged.affected }, { status: logged.status });
+    if (!done.ok) {
+      return NextResponse.json({ error: done.error, code: done.code, affected: done.affected }, { status: done.status });
     }
-    const match = logged.match;
-
-    // The MVP vote push goes out once, when the match first gets a result, not on every edit.
-    const teamAId = match.team_a_id as string | null;
-    const teamBId = match.team_b_id as string | null;
-    if (logged.first_completion && teamAId && teamBId && !match.is_bye) {
-      const { data: capTeams } = await admin
-        .from("tournament_captains")
-        .select("id, user_id, team_name")
-        .in("id", [teamAId, teamBId]);
-      const teamAName = String(
-        (capTeams || []).find((c: { id: string }) => String(c.id) === String(teamAId))?.team_name ?? "Team A",
-      );
-      const teamBName = String(
-        (capTeams || []).find((c: { id: string }) => String(c.id) === String(teamBId))?.team_name ?? "Team B",
-      );
-      const captainUserIds = [
-        ...new Set(
-          (capTeams || [])
-            .map((c: { user_id?: string | null }) => (typeof c.user_id === "string" ? c.user_id : ""))
-            .filter(Boolean),
-        ),
-      ];
-      const { data: rosterRows } = await admin
-        .from("tournament_roster")
-        .select("user_id")
-        .in("captain_id", [teamAId, teamBId])
-        .eq("status", "accepted");
-      const rosterUserIds = [
-        ...new Set(
-          (rosterRows || [])
-            .map((r: { user_id?: string | null }) => (typeof r.user_id === "string" ? r.user_id : ""))
-            .filter(Boolean),
-        ),
-      ];
-      const notifyUserIds = [...new Set([...captainUserIds, ...rosterUserIds])];
-      if (notifyUserIds.length) {
-        await sendPushToUsers(admin, notifyUserIds, {
-          title: "Vote for Match MVP \u2B50",
-          body: `Who stood out in ${teamAName} vs ${teamBName}? Vote now.`,
-          data: {
-            kind: "tournament_mvp_vote",
-            match_id: String(match_id),
-            tournament_id: String(tournament_id),
-          },
-        });
-      }
-    }
-
-    // Rated tournaments and tournaments that count for the season: record the match and rate it. Nothing happens for any other
-    // tournament. A rating problem never fails the score that was just saved. No push is sent for ratings.
-    const rating = await rateScoredMatch(admin, { tournamentId: String(tournament_id), matchId: String(match_id), actorId: u.data.user.id });
+    await auditAdminScore(admin, { actorId: u.data.user.id, tournamentId: String(tournament_id), matchId: String(match_id), scoreA: score_a, scoreB: score_b, firstCompletion: done.first_completion });
 
     return NextResponse.json({
       ok: true,
-      winner_id: logged.winner_id,
-      won_on_penalties: logged.won_on_penalties,
-      advanced: logged.advanced,
-      warnings: logged.warnings,
-      rating,
+      winner_id: done.winner_id,
+      won_on_penalties: done.won_on_penalties,
+      advanced: done.advanced,
+      warnings: done.warnings,
+      rating: done.rating,
     });
   }
 

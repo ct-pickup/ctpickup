@@ -76,7 +76,7 @@ function asOutcome(raw: unknown): MatchRatingOutcome {
  */
 export async function rateScoredMatch(
   admin: SupabaseClient,
-  input: { tournamentId: string; matchId: string; actorId: string },
+  input: { tournamentId: string; matchId: string; actorId: string | null },
 ): Promise<MatchRatingOutcome> {
   try {
     const opts = await loadRatingOptions(admin, input.tournamentId);
