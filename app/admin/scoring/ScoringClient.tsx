@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSupabaseBrowser } from "@/lib/supabase/useSupabaseBrowser";
 import { ratingReasonText } from "@/shared/ratedTournament";
 import ScheduleTools from "@/app/admin/scoring/ScheduleTools";
+import LiveLinkPanel from "@/app/admin/scoring/LiveLinkPanel";
 import TeamReportsPanel from "@/app/admin/scoring/TeamReportsPanel";
 import StandingsPanel, { type RankedStanding, type StandingRow } from "@/app/admin/scoring/StandingsPanel";
 import {
@@ -319,6 +320,8 @@ export default function ScoringClient() {
           say={setMessage}
         />
       ) : null}
+
+      {data ? <LiveLinkPanel key={`live:${tid}`} tournamentId={tid} /> : null}
 
       {data ? (
         <TeamReportsPanel
