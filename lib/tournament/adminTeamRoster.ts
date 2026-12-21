@@ -39,7 +39,7 @@ export const MAX_NAME = 60;
 /** The claim form allows 5 to 25. An admin-made team starts at 5 (the smallest) unless the admin says more. */
 export const DEFAULT_EXPECTED_PLAYERS = 5;
 
-async function actorIsAdmin(admin: SupabaseClient, actorId: string | null | undefined): Promise<boolean> {
+export async function actorIsAdmin(admin: SupabaseClient, actorId: string | null | undefined): Promise<boolean> {
   if (!actorId) return false;
   const { data } = await admin.from("profiles").select("is_admin").eq("id", actorId).maybeSingle();
   return (data as { is_admin?: boolean } | null)?.is_admin === true;

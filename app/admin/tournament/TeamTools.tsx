@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useSupabaseBrowser } from "@/lib/supabase/useSupabaseBrowser";
 import { addPlayerSuccess, addTeamSuccess, describeReply, removeConfirmText, removeSuccess, type ToolResult } from "@/lib/tournament/teamToolsMessages";
 import type { PanelTeam, PlayerHit } from "@/lib/tournament/adminTeamRoster";
+import { STATUS_LABEL, addButtonLabel, type Candidate, type PasteApplyResult, type PastePreview } from "@/lib/tournament/pasteRoster";
 
 const API = "/api/admin/tournaments/team-tools";
 const btn = "inline-flex min-h-[48px] items-center justify-center rounded-button px-4 py-3 text-small font-semibold disabled:opacity-50";
@@ -73,6 +74,11 @@ export default function TeamTools({ tournaments, defaultId }: { tournaments: Cho
   // per team
   const [addingTo, setAddingTo] = useState<string | null>(null);
   const [player, setPlayer] = useState<PlayerHit | null>(null);
+  // paste roster
+  const [pasteText, setPasteText] = useState("");
+  const [preview, setPreview] = useState<PastePreview | null>(null);
+  const [picks, setPicks] = useState<Record<string, string>>({});
+  const [applied, setApplied] = useState<PasteApplyResult[] | null>(null);
   const [removing, setRemoving] = useState<{ captain_id: string; user_id: string; name: string; team: string } | null>(null);
 
   useEffect(() => {
@@ -129,6 +135,40 @@ export default function TeamTools({ tournaments, defaultId }: { tournaments: Cho
     }
   }
 
+  async function previewPaste(nextPicks: Record<string, string>) {
+    if (busy) return;
+    setBusy(true);
+    setResult(null);
+    setApplied(null);
+    const r = await api("POST", API, { action: "paste_roster_preview", tournament_id: tid, text: pasteText, picks: nextPicks });
+    setBusy(false);
+    if (r.status === 200 && r.json?.ok === true) {
+      setPreview(r.json.preview as PastePreview);
+      setPicks(nextPicks);
+    } else {
+      setPreview(null);
+      setResult(describeReply(r, ""));
+    }
+  }
+
+  async function applyPaste() {
+    if (busy || !preview || preview.will_add === 0) return;
+    setBusy(true);
+    setResult(null);
+    const r = await api("POST", API, { action: "paste_roster_apply", tournament_id: tid, text: pasteText, picks });
+    const out = describeReply(r, typeof r.json?.message === "string" ? r.json.message : "Done.");
+    setResult(out);
+    setBusy(false);
+    if (out.ok) {
+      setApplied((r.json?.results ?? []) as PasteApplyResult[]);
+      setPreview(null);
+      setPicks({});
+      setReload((n) => n + 1);
+    }
+  }
+
+  const pick = (line: number, c: Candidate) => void previewPaste({ ...picks, [String(line)]: c.user_id });
+
   return (
     <section id="team-tools" className="rounded-card border border-line bg-card p-5 space-y-4">
       <div>
@@ -137,7 +177,7 @@ export default function TeamTools({ tournaments, defaultId }: { tournaments: Cho
       </div>
 
       <label className="flex flex-col gap-1 text-small text-ink">Tournament
-        <select value={tid} onChange={(e) => { setTid(e.target.value); setTeams(null); setAddingTo(null); setRemoving(null); setResult(null); }} className={field}>
+        <select value={tid} onChange={(e) => { setTid(e.target.value); setTeams(null); setAddingTo(null); setRemoving(null); setResult(null); setPreview(null); setPicks({}); setApplied(null); }} className={field}>
           {tournaments.map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}
         </select>
       </label>
@@ -170,6 +210,52 @@ export default function TeamTools({ tournaments, defaultId }: { tournaments: Cho
           >
             {busy ? "Saving..." : "Add team"}
           </button>
+        </div>
+      </details>
+
+      <details className="rounded-button border border-line p-3">
+        <summary className="min-h-[48px] cursor-pointer py-3 text-small font-semibold text-ink">Paste roster</summary>
+        <div className="mt-2 space-y-3">
+          <p className="text-small text-muted">Paste a team name on its own line, then one player per line, then the next team. Team names must match exactly. You see a preview first and nothing is saved until you tap Add.</p>
+          <textarea value={pasteText} onChange={(e) => { setPasteText(e.target.value); setPreview(null); setApplied(null); }} rows={10} placeholder={"Team name\nFirst Last\nFirst Last"} aria-label="Roster text" className={`${field} font-mono`} />
+          <button type="button" disabled={busy || pasteText.trim().length < 3} onClick={() => void previewPaste({})} className={btnPrimary}>{busy && !preview ? "Checking..." : "Preview"}</button>
+          {preview ? (
+            <div className="space-y-3">
+              {preview.unknown_teams.length ? (
+                <p role="alert" className="text-small text-coral-text">No team is named {preview.unknown_teams.map((n) => `"${n}"`).join(", ")}. The teams here are: {preview.available_teams.join(", ") || "none yet"}.</p>
+              ) : null}
+              <ul className="space-y-2">
+                {preview.rows.map((r) => (
+                  <li key={r.line} className="rounded-button border border-line p-3 text-small text-ink">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>{r.name ?? r.typed} <span className="text-muted">on {r.team}</span></span>
+                      <span className={`font-semibold ${r.status === "will_add" ? "text-ink" : r.status === "already_on_team" || r.status === "listed_twice" ? "text-muted" : "text-coral-text"}`}>{STATUS_LABEL[r.status]}</span>
+                    </div>
+                    {r.username ? <div className="text-caption text-muted">@{r.username}</div> : null}
+                    {r.status === "other_team" ? <div className="text-caption text-muted">Already on {r.other_team}. Not added.</div> : null}
+                    {r.note && r.status !== "other_team" ? <div className="text-caption text-muted">{r.note}</div> : null}
+                    {[...(r.candidates ?? []), ...(r.suggestions ?? [])].length ? (
+                      <div className="mt-2 space-y-2">
+                        <div className="text-caption text-muted">{r.candidates?.length ? "Tap the right account:" : "Similar accounts. Tap one to use it:"}</div>
+                        {[...(r.candidates ?? []), ...(r.suggestions ?? [])].map((c) => (
+                          <button key={c.user_id} type="button" disabled={busy} onClick={() => pick(r.line, c)} className="flex min-h-[48px] w-full items-center justify-between gap-2 rounded-button border border-line bg-card px-3 py-2 text-left text-small text-ink">
+                            <span>{c.name}</span>
+                            <span className="text-caption text-muted">@{c.username}</span>
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+              <button type="button" disabled={busy || preview.will_add === 0} onClick={() => void applyPaste()} className={btnPrimary}>{busy ? "Saving..." : addButtonLabel(preview.will_add)}</button>
+            </div>
+          ) : null}
+          {applied && applied.some((a) => a.outcome === "failed") ? (
+            <ul className="space-y-1 text-small text-coral-text">
+              {applied.filter((a) => a.outcome === "failed").map((a) => <li key={a.line}>{a.name} on {a.team}: {a.message}</li>)}
+            </ul>
+          ) : null}
         </div>
       </details>
 
