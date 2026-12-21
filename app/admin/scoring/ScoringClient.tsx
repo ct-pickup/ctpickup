@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSupabaseBrowser } from "@/lib/supabase/useSupabaseBrowser";
 import { ratingReasonText } from "@/shared/ratedTournament";
 import ScheduleTools from "@/app/admin/scoring/ScheduleTools";
+import TeamReportsPanel from "@/app/admin/scoring/TeamReportsPanel";
 import StandingsPanel, { type RankedStanding, type StandingRow } from "@/app/admin/scoring/StandingsPanel";
 import {
   buildLogScoreBody,
@@ -319,6 +320,24 @@ export default function ScoringClient() {
         />
       ) : null}
 
+      {data ? (
+        <TeamReportsPanel
+          key={`reports:${tid}`}
+          tournamentId={tid}
+          api={api}
+          disabled={busy !== null || data.tournament_status.finished}
+          onChanged={load}
+          askConfirm={setConfirm}
+          say={setMessage}
+          onEnterOwn={(matchId) => {
+            const m = data.matches.find((x) => x.id === matchId);
+            if (!m) return;
+            open(m);
+            window.setTimeout(() => document.getElementById(`match-${matchId}`)?.scrollIntoView({ behavior: "smooth", block: "center" }), 50);
+          }}
+        />
+      ) : null}
+
       {data && sections.length > 0 ? (
         <section aria-label="Field planner" className="space-y-2 rounded-card border border-line bg-overlay-subtle p-3">
           <h2 className="font-serif text-h3 font-bold text-ink">Fields</h2>
@@ -370,7 +389,7 @@ export default function ScoringClient() {
                   const pens = needsPenaltyWinner(m.stage, a, b);
                   const players = (data?.roster_players ?? []).filter((p) => p.team_id === m.team_a_id || p.team_id === m.team_b_id);
                   return (
-                    <li key={m.id} className="rounded-card border border-line bg-card p-3">
+                    <li key={m.id} id={`match-${m.id}`} className="rounded-card border border-line bg-card p-3">
                       <div className="mb-2 flex items-center justify-between">
                         <Marker m={m} />
                         <span className="text-caption text-muted">

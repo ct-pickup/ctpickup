@@ -1,6 +1,6 @@
 -- Tournament schema drift. READ ONLY. Returns ONLY what is missing; an empty result means no drift.
 -- Generated from the code by scripts/tournament-schema/generate-drift-query.mjs (do not edit by hand; the tests check it is current).
--- Checks 18 tables, 160 columns, 1 table relationships and 3 functions that the server and the app code use.
+-- Checks 20 tables, 175 columns, 1 table relationships and 3 functions that the server and the app code use.
 -- Run it in the Supabase SQL editor. Columns: problem, tbl, col, used_by (a file that uses it).
 with need_tables(tbl, used_by) as (values
   ('chat_room_members', 'lib/chat/tournamentTeamRoom.ts'),
@@ -12,11 +12,13 @@ with need_tables(tbl, used_by) as (values
   ('tournament_join_requests', 'app/api/tournament/roster/route.ts'),
   ('tournament_match_goals', 'app/api/admin/tournaments/bracket/route.ts'),
   ('tournament_match_rating', 'lib/tournament/ratedTournament.ts'),
+  ('tournament_match_reports', 'lib/tournament/officialScore.ts'),
   ('tournament_match_runs', 'lib/home/calendarWeek.ts'),
   ('tournament_matches', 'app/api/admin/tournaments/bracket/route.ts'),
   ('tournament_mvp_votes', 'app/api/tournament/mvp-vote/route.ts'),
   ('tournament_payments', 'app/api/admin/tournaments/route.ts'),
   ('tournament_rating_days', 'database function tournament_day_session (called by tournament_sync_match)'),
+  ('tournament_report_links', 'lib/tournament/teamReports.ts'),
   ('tournament_roster', 'app/api/admin/tournaments/bracket/route.ts'),
   ('tournament_roster_prelim', 'app/api/tournament/captain/submit-claim/route.ts'),
   ('tournaments', 'app/admin/content/page.tsx'),
@@ -94,6 +96,16 @@ need_cols(tbl, col, used_by) as (values
   ('tournament_match_rating', 'counted', 'lib/tournament/ratedTournament.ts'),
   ('tournament_match_rating', 'match_id', 'lib/tournament/ratedTournament.ts'),
   ('tournament_match_rating', 'reason', 'lib/tournament/ratedTournament.ts'),
+  ('tournament_match_reports', 'captain_id', 'lib/tournament/teamReports.ts'),
+  ('tournament_match_reports', 'claimed_at', 'lib/tournament/teamReports.ts'),
+  ('tournament_match_reports', 'client_seq', 'lib/tournament/teamReports.ts'),
+  ('tournament_match_reports', 'goals', 'lib/tournament/teamReports.ts'),
+  ('tournament_match_reports', 'id', 'lib/tournament/officialScore.ts'),
+  ('tournament_match_reports', 'match_id', 'lib/tournament/officialScore.ts'),
+  ('tournament_match_reports', 'score_a', 'lib/tournament/teamReports.ts'),
+  ('tournament_match_reports', 'score_b', 'lib/tournament/teamReports.ts'),
+  ('tournament_match_reports', 'tournament_id', 'lib/tournament/teamReports.ts'),
+  ('tournament_match_reports', 'updated_at', 'lib/tournament/teamReports.ts'),
   ('tournament_match_runs', 'match_id', 'lib/tournament/hiddenRuns.ts'),
   ('tournament_match_runs', 'run_id', 'lib/home/calendarWeek.ts'),
   ('tournament_matches', 'completed_at', 'app/api/admin/tournaments/bracket/route.ts'),
@@ -126,6 +138,11 @@ need_cols(tbl, col, used_by) as (values
   ('tournament_payments', 'stripe_payment_intent_id', 'app/api/stripe/webhook/route.ts'),
   ('tournament_payments', 'stripe_session_id', 'app/api/stripe/create-checkout-session/route.ts'),
   ('tournament_payments', 'tournament_id', 'app/api/admin/tournaments/route.ts'),
+  ('tournament_report_links', 'captain_id', 'lib/tournament/teamReports.ts'),
+  ('tournament_report_links', 'rotated_at', 'lib/tournament/teamReports.ts'),
+  ('tournament_report_links', 'token_hash', 'lib/tournament/teamReports.ts'),
+  ('tournament_report_links', 'token_version', 'lib/tournament/teamReports.ts'),
+  ('tournament_report_links', 'tournament_id', 'lib/tournament/teamReports.ts'),
   ('tournament_roster', 'captain_id', 'app/api/admin/tournaments/bracket/route.ts'),
   ('tournament_roster', 'id', 'app/api/tournament/mvp-vote/route.ts'),
   ('tournament_roster', 'invited_at', 'app/api/tournament/roster/route.ts'),

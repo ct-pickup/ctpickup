@@ -49,3 +49,9 @@ export function checkRateLimit(opts: {
   return { ok: true };
 }
 
+
+/** Reads a counter without adding to it: true when `key` has already used up `limit` calls in its current window. */
+export function isRateLimited(key: string, limit: number, nowMs: number = Date.now()): boolean {
+  const existing = counters().get(key);
+  return !!existing && existing.resetAtMs > nowMs && existing.count >= limit;
+}
