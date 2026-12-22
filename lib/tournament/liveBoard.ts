@@ -33,6 +33,8 @@ export type LiveStandingRow = {
   note: string | null;
 };
 export type LiveScorer = { name: string; goals: number; rank: number };
+/** Match-MVP votes added up across the whole tournament, under "First L." names. Counts only: nobody can see who voted. */
+export type LiveMvpLeader = { name: string; votes: number; rank: number };
 
 export type LiveBoard = {
   tournament: { title: string; start_at: string | null; finished: boolean; tiebreak: TiebreakRule };
@@ -41,6 +43,7 @@ export type LiveBoard = {
   standings: LiveStandingRow[];
   upcoming: PublicSlot[];
   top_scorers: LiveScorer[];
+  mvp_leaders: LiveMvpLeader[];
   /** ISO time the server built this, so the page can say how fresh it is. */
   updated_at: string;
 };
@@ -60,6 +63,8 @@ export type LiveBoardInput = {
   matches: readonly Raw[];
   members: readonly Raw[];
   goals: readonly Raw[];
+  /** Rows of tournament_mvp_votes (only voted_for_name is read). Optional: a failed read leaves the list empty, never the page. */
+  mvpVotes?: readonly Raw[];
   finished: boolean;
 };
 
@@ -108,6 +113,17 @@ export function buildLiveBoard(input: LiveBoardInput, now: Date = new Date()): L
     .slice(0, 20)
     .map((s, i) => ({ ...s, rank: i + 1 }));
 
+  const voteCounts = new Map<string, number>();
+  for (const v of input.mvpVotes ?? []) {
+    const name = typeof v.voted_for_name === "string" && v.voted_for_name.trim() ? publicPersonName(v.voted_for_name) : "";
+    if (name) voteCounts.set(name, (voteCounts.get(name) ?? 0) + 1);
+  }
+  const mvp_leaders: LiveMvpLeader[] = [...voteCounts.entries()]
+    .map(([name, votes]) => ({ name, votes }))
+    .sort((a, b) => b.votes - a.votes || a.name.localeCompare(b.name))
+    .slice(0, 20)
+    .map((s, i) => ({ ...s, rank: i + 1 }));
+
   const upcoming: PublicSlot[] = upcomingSlots(matches).map((s) => ({
     id: `slot:${s.stage}:${s.slot}`,
     stage: s.stage,
@@ -131,6 +147,7 @@ export function buildLiveBoard(input: LiveBoardInput, now: Date = new Date()): L
     standings,
     upcoming,
     top_scorers,
+    mvp_leaders,
     updated_at: now.toISOString(),
   };
 }
@@ -156,6 +173,14 @@ export async function loadLiveBoard(
 
   const tb = await loadTiebreakRule(admin, tournamentId);
   const matches = matchesRes.data ?? [];
+
+  // MVP votes are an extra: if this read fails the live page still loads, just without the MVP list.
+  const matchIds = matches.map((m) => String(m.id)).filter(Boolean);
+  let mvpVotes: Raw[] = [];
+  if (matchIds.length) {
+    const vr = (await admin.from("tournament_mvp_votes").select("voted_for_name").in("match_id", matchIds)) as DbResult<Raw[]>;
+    if (!vr.error) mvpVotes = vr.data ?? [];
+  }
   const finalDone = matches.some((m) => String(m.stage) === "final" && m.completed_at != null && m.is_bye !== true);
 
   return {
@@ -167,6 +192,7 @@ export async function loadLiveBoard(
       matches,
       members: membersRes.data ?? [],
       goals: goalsRes.data ?? [],
+      mvpVotes,
       finished: finalDone,
     }),
   };
