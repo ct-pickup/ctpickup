@@ -17,7 +17,7 @@ const TABS: { key: Tab; label: string }[] = [
   { key: "games", label: "My Games" },
   { key: "standings", label: "Standings" },
   { key: "bracket", label: "Bracket" },
-  { key: "scorers", label: "Scorers" },
+  { key: "scorers", label: "Leaders" },
 ];
 const REFRESH_MS = 15_000;
 
@@ -324,19 +324,42 @@ function BracketTab({ board }: { board: LiveBoard }) {
 }
 
 function ScorersTab({ board }: { board: LiveBoard }) {
-  if (!board.top_scorers.length) return <p className="text-body text-muted">No goals recorded yet.</p>;
+  const mvps = board.mvp_leaders ?? [];
   return (
-    <div className="space-y-2">
-      <ul className={`${card} divide-y divide-line px-3`}>
-        {board.top_scorers.map((s) => (
-          <li key={`${s.rank}-${s.name}`} className="flex items-center gap-3 py-3">
-            <span className="w-6 text-body font-bold text-muted">{s.rank}</span>
-            <span className="min-w-0 flex-1 truncate text-body font-semibold text-ink">{s.name}</span>
-            <span className="font-serif text-h3 font-bold text-ink">{s.goals}</span>
-          </li>
-        ))}
-      </ul>
-      <p className="text-small text-muted">Names show as first name and last initial.</p>
+    <div className="space-y-4">
+      <section aria-label="Top scorers" className="space-y-2">
+        <h2 className="font-serif text-h3 font-bold text-ink">Top scorers</h2>
+        {board.top_scorers.length ? (
+          <ul className={`${card} divide-y divide-line px-3`}>
+            {board.top_scorers.map((s) => (
+              <li key={`${s.rank}-${s.name}`} className="flex items-center gap-3 py-3">
+                <span className="w-6 text-body font-bold text-muted">{s.rank}</span>
+                <span className="min-w-0 flex-1 truncate text-body font-semibold text-ink">{s.name}</span>
+                <span className="font-serif text-h3 font-bold text-ink">{s.goals}</span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-body text-muted">No goals recorded yet.</p>
+        )}
+      </section>
+      <section aria-label="Most MVP votes" className="space-y-2">
+        <h2 className="font-serif text-h3 font-bold text-ink">Most MVP votes</h2>
+        {mvps.length ? (
+          <ul className={`${card} divide-y divide-line px-3`}>
+            {mvps.map((s) => (
+              <li key={`${s.rank}-${s.name}`} className="flex items-center gap-3 py-3">
+                <span className="w-6 text-body font-bold text-muted">{s.rank}</span>
+                <span className="min-w-0 flex-1 truncate text-body font-semibold text-ink">{s.name} ★</span>
+                <span className="font-serif text-h3 font-bold text-ink">{s.votes}</span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-body text-muted">No MVP votes yet.</p>
+        )}
+      </section>
+      <p className="text-small text-muted">Names show as first name and last initial. MVP votes add up every game's vote across the tournament.</p>
     </div>
   );
 }

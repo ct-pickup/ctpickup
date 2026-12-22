@@ -49,6 +49,26 @@ describe("public live board", () => {
     ]);
   });
 
+  it("adds MVP votes up across the tournament as First L. counts, most votes first", () => {
+    const b = buildLiveBoard({
+      tournament: { id: "x", title: "Frost Cup" }, tiebreak: "frost_cup", captains, matches, members, goals,
+      mvpVotes: [
+        { voted_for_name: "Sam Rivera", voter_user_id: "SECRET_VOTER" },
+        { voted_for_name: "Lee P." },
+        { voted_for_name: "Sam R." },
+        { voted_for_name: "  " },
+        { voted_for_name: null },
+      ],
+      finished: false,
+    });
+    expect(b.mvp_leaders).toEqual([
+      { name: "Sam R.", votes: 2, rank: 1 },
+      { name: "Lee P.", votes: 1, rank: 2 },
+    ]);
+    expect(JSON.stringify(b)).not.toContain("SECRET_VOTER");
+    expect(board().mvp_leaders).toEqual([]);
+  });
+
   it("carries the field and time of each match, and orders the table", () => {
     const b = board();
     expect(b.matches.map((m) => m.field_number)).toEqual([1, 2, 3]);
