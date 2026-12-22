@@ -26,6 +26,10 @@ run "$MIG/20261002200000_pickup_run_delete_guard.sql"
 psql -q -d "$DB" -f "$DIR/05_tournament_stubs.sql" >/dev/null 2>&1
 # the three roster tables as production has them (the repo migration never reshaped them)
 psql -q -d "$DB" -f "$DIR/07_tournament_roster_tables_prod_shape.sql" >/dev/null 2>&1
+# tournaments.payment_mode / payment_instructions (Mark paid and the payment screens read them)
+run "$MIG/20261107000000_tournament_manual_payments.sql"
+# tournament_captains with production's status rule (and the payment method rule); the fixes are NOT applied here
+psql -q -d "$DB" -f "$DIR/08_tournament_captains_value_rules.sql" >/dev/null 2>&1
 psql -q -d "$DB" -c "alter table public.tournament_roster add column if not exists tournament_id uuid, add column if not exists invited_at timestamptz, add column if not exists responded_at timestamptz;" >/dev/null
 run "$MIG/20261104000000_tournament_rated_and_match_runs.sql"
 run "$DIR/20_production_shape.sql"
