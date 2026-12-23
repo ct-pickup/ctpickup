@@ -6,6 +6,8 @@ import { ratingReasonText } from "@/shared/ratedTournament";
 import ScheduleTools from "@/app/admin/scoring/ScheduleTools";
 import LiveLinkPanel from "@/app/admin/scoring/LiveLinkPanel";
 import TeamReportsPanel from "@/app/admin/scoring/TeamReportsPanel";
+import SeasonPanel from "@/app/admin/scoring/SeasonPanel";
+import type { RatingOptionsView } from "@/shared/ratedTournament";
 import StandingsPanel, { type RankedStanding, type StandingRow } from "@/app/admin/scoring/StandingsPanel";
 import {
   buildLogScoreBody,
@@ -36,6 +38,7 @@ type Loaded = {
   standings: StandingRow[];
   standings_ranked: RankedStanding[];
   tiebreak_rule: string;
+  rating_options?: RatingOptionsView;
 };
 
 type Reply = Partial<Loaded> & {
@@ -318,6 +321,17 @@ export default function ScoringClient() {
           onChanged={load}
           askConfirm={setConfirm}
           say={setMessage}
+        />
+      ) : null}
+
+      {data?.rating_options ? (
+        <SeasonPanel
+          key={`season:${tid}`}
+          tournamentId={tid}
+          options={data.rating_options}
+          api={api}
+          disabled={busy !== null || data.tournament_status.finished}
+          onChanged={load}
         />
       ) : null}
 
